@@ -251,8 +251,9 @@ fn capture_request(
                 rect,
                 title,
                 browser,
+                page,
             } => {
-                let outcome = tauri::async_runtime::block_on(run_scrolling(app, rect))?;
+                let outcome = tauri::async_runtime::block_on(run_scrolling(app, rect, page))?;
                 note_scroll_end(app, outcome.reason);
                 let mut shot = outcome.shot;
                 shot.title = title;
@@ -303,6 +304,8 @@ enum PageTarget {
         rect: (f64, f64, f64, f64),
         title: String,
         browser: BrowserMeta,
+        /// The browser showing the page, which may let the capture scroll it from inside.
+        page: Option<(i32, String)>,
     },
 }
 
@@ -379,10 +382,15 @@ fn page_target(mode: CaptureMode, with_browser_details: bool) -> anyhow::Result<
         Some(g) => g.web_visible.unwrap_or(g.window),
         None => (win.x, win.y, win.w, win.h),
     };
+    // Page-assisted scrolling only when the region is the page's own viewport: the script
+    // scrolls whatever is under the middle of the viewport, which is only what the user is
+    // photographing when the region is that viewport.
+    let page = geometry.as_ref().and_then(|g| g.web_visible).map(|_| (win.pid, win.app_name.clone()));
     Ok(PageTarget::Scroll {
         rect,
         title: win.title,
         browser,
+        page,
     })
 }
 
@@ -395,6 +403,7 @@ static SCROLLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 pub(crate) async fn run_scrolling(
     app: &AppHandle,
     rect: (f64, f64, f64, f64),
+    page: Option<(i32, String)>,
 ) -> anyhow::Result<scroll::Outcome> {
     use std::sync::atomic::Ordering;
     // Both checks happen before the capture starts.
@@ -424,7 +433,7 @@ pub(crate) async fn run_scrolling(
         f64::from(app.state::<AppState>().settings.lock().unwrap().scroll_max_height_pt.max(1));
     let out = tauri::async_runtime::spawn_blocking(move || {
         scroll::capture(
-            scroll::Job { rect, max_height_pt },
+            scroll::Job { rect, max_height_pt, page },
             || crate::tray::capture_heartbeat(&beat),
             |text| crate::tray::capture_progress(&shown, text),
         )

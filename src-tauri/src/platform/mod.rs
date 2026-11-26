@@ -108,6 +108,18 @@ pub trait PageInspector: Send + Sync {
     fn scroll_progress(&self, point: (f64, f64)) -> Option<Progress>;
     /// Undo any accessibility opt-in still outstanding on a browser.
     fn release(&self);
+    /// A way to run script in the page of `pid`'s front tab, when it is a browser that takes
+    /// script from outside and the user has allowed it. Checked once, here: `None` means
+    /// scrolling capture works from pixels alone, as it does for every other app.
+    fn page_script(&self, _pid: i32, _app_name: &str) -> Option<Box<dyn PageScript>> {
+        None
+    }
+}
+
+/// Script run in a browser's front tab. `run` evaluates `js` (an expression yielding a string)
+/// and returns that string. See [`PageInspector::page_script`].
+pub trait PageScript: Send {
+    fn run(&mut self, js: &str) -> anyhow::Result<String>;
 }
 
 pub trait InputInjector: Send + Sync {

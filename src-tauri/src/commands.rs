@@ -486,7 +486,7 @@ pub async fn scroll_capture_run(
     // Everything from here on has to report itself. The page that invoked this command is the
     // selection overlay, and it was closed four lines ago — a returned `Err` resolves into a
     // dead webview, so a capture that failed simply looked like a capture that never happened.
-    let outcome = match crate::capture::run_scrolling(&app, (gx, gy, w, h)).await {
+    let outcome = match crate::capture::run_scrolling(&app, (gx, gy, w, h), None).await {
         Ok(scrolled) => {
             crate::capture::note_scroll_end(&app, scrolled.reason);
             let shot = scrolled.shot;
