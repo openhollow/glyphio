@@ -373,11 +373,10 @@ pub(crate) fn frontmost_window_bounds() -> anyhow::Result<FrontWindow> {
 /// where AX says it is.
 fn frontmost_window_bounds_with_inset(title_bar_inset: f64) -> anyhow::Result<FrontWindow> {
     let onscreen = on_screen_windows();
-    let focused = frontmost_app()
-        .filter(|(pid, _)| *pid != std::process::id() as i32)
-        .and_then(|(pid, name)| {
-            super::inspect::focused_window(pid).map(|(frame, title)| (pid, name, frame, title))
-        });
+    let front = frontmost_app().filter(|(pid, _)| *pid != std::process::id() as i32);
+    let focused = front.clone().and_then(|(pid, name)| {
+        super::inspect::focused_window(pid).map(|(frame, title)| (pid, name, frame, title))
+    });
 
     if let Some((pid, app_name, frame, ax_title)) = focused {
         if let Some(listed) = onscreen.iter().find(|w| w.pid == pid && w.is_at(frame)) {
@@ -401,19 +400,40 @@ fn frontmost_window_bounds_with_inset(title_bar_inset: f64) -> anyhow::Result<Fr
             });
         }
     }
-    let first = onscreen
-        .into_iter()
-        .next()
+    // No usable answer from accessibility — the grant is missing (a re-signed update loses
+    // it), or the focused window isn't on this Space. The window list still knows which app
+    // is in front, so aim at *its* window, not whatever is frontmost across every display.
+    let first = pick_listed_window(&onscreen, front.as_ref().map(|(pid, _)| *pid))
         .ok_or_else(|| anyhow!("no capturable window found"))?;
     Ok(FrontWindow {
         x: first.x,
         y: first.y + title_bar_inset,
         w: first.w,
         h: first.h - title_bar_inset,
-        title: first.title,
+        title: first.title.clone(),
         pid: first.pid,
-        app_name: first.owner,
+        app_name: first.owner.clone(),
     })
+}
+
+/// The window to capture when accessibility can't say which one is focused: the frontmost
+/// app's front-most real window, skipping the toolbar strips browsers float above their
+/// windows (Safari's ~80pt bar, Chrome's full-width ~160pt bar in full screen), which are
+/// ordinary layer-0 windows and sit in front of the page. Without the app's pid this is the
+/// old answer — the front-most window of anyone — rather than nothing.
+fn pick_listed_window(onscreen: &[ListedWindow], front_pid: Option<i32>) -> Option<&ListedWindow> {
+    let theirs: Vec<&ListedWindow> = match front_pid {
+        Some(pid) => onscreen.iter().filter(|w| w.pid == pid).collect(),
+        None => Vec::new(),
+    };
+    if theirs.is_empty() {
+        return onscreen.iter().find(|w| !w.is_strip()).or_else(|| onscreen.first());
+    }
+    theirs
+        .iter()
+        .copied()
+        .find(|w| !w.is_strip())
+        .or_else(|| theirs.iter().copied().max_by(|a, b| (a.w * a.h).total_cmp(&(b.w * b.h))))
 }
 
 /// A visible, normal-sized window belonging to someone other than us.
@@ -430,6 +450,12 @@ struct ListedWindow {
 }
 
 impl ListedWindow {
+    /// A bar rather than a window: short, and many times wider than it is tall. A real
+    /// window that shape is rarer than a browser toolbar floating in front of its page.
+    fn is_strip(&self) -> bool {
+        self.h < 200.0 && self.w >= 4.0 * self.h
+    }
+
     /// Whether this is the window an accessibility frame describes. Tolerant by a couple of
     /// points: the two APIs round independently.
     fn is_at(&self, (x, y, w, h): (f64, f64, f64, f64)) -> bool {
@@ -605,7 +631,42 @@ fn display_id_under_cursor() -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::intersect;
+    use super::{intersect, pick_listed_window, ListedWindow};
+
+    fn listed(pid: i32, x: f64, y: f64, w: f64, h: f64) -> ListedWindow {
+        ListedWindow { pid, x, y, w, h, title: String::new(), owner: String::new() }
+    }
+
+    /// What the window list looked like with Chrome in front on a 3440-wide display and no
+    /// Accessibility grant: Chrome's full-width toolbar strip first, the page window behind
+    /// it, and another app's window frontmost on the second display.
+    #[test]
+    fn without_accessibility_the_front_apps_page_window_wins_over_strips_and_other_apps() {
+        let chrome = 727;
+        let windows = [
+            listed(99, 3505.0, 28.0, 1200.0, 900.0), // someone else, other display
+            listed(chrome, 0.0, 0.0, 3440.0, 158.0), // toolbar strip
+            listed(chrome, 698.0, 30.0, 1920.0, 1050.0),
+            listed(chrome, 1208.0, 177.0, 1024.0, 822.0),
+        ];
+        let picked = pick_listed_window(&windows, Some(chrome)).unwrap();
+        assert_eq!((picked.pid, picked.w, picked.h), (chrome, 1920.0, 1050.0));
+    }
+
+    #[test]
+    fn an_app_with_only_a_strip_still_gets_captured() {
+        let windows = [listed(1, 0.0, 0.0, 800.0, 600.0), listed(2, 0.0, 0.0, 3440.0, 158.0)];
+        assert_eq!(pick_listed_window(&windows, Some(2)).unwrap().pid, 2);
+    }
+
+    #[test]
+    fn with_no_front_app_known_the_front_most_real_window_wins() {
+        let windows = [listed(2, 0.0, 0.0, 3440.0, 158.0), listed(1, 0.0, 0.0, 800.0, 600.0)];
+        assert_eq!(pick_listed_window(&windows, None).unwrap().pid, 1);
+        // A front app with nothing on screen (another Space) falls back the same way.
+        assert_eq!(pick_listed_window(&windows, Some(7)).unwrap().pid, 1);
+        assert!(pick_listed_window(&[], Some(7)).is_none());
+    }
 
     /// The three-monitors-side-by-side arrangement this was written for: displays at
     /// x = -1920, 0 and 1920, and a window dragged across the seam between two of them.
