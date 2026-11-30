@@ -195,7 +195,7 @@ impl<D: ScrollDriver> PageDriver<D> {
     fn progress_now(&self) -> Option<Progress> {
         let s = self.state;
         let k = self.pt_per_css;
-        (s.extent >= s.viewport).then(|| Progress { offset: s.y * k, extent: s.extent * k, viewport: s.viewport * k })
+        (s.extent >= s.viewport).then_some(Progress { offset: s.y * k, extent: s.extent * k, viewport: s.viewport * k })
     }
 }
 
