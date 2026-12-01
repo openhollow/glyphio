@@ -145,7 +145,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev libxdo-dev
+            librsvg2-dev libxdo-dev xvfb
       # See the macOS job: tauri-build insists the sidecars exist.
       - name: Placeholder sidecars
         run: |
@@ -158,8 +158,10 @@ jobs:
           done
       - name: Clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets -- -D warnings
+      # Under a virtual X server, so the X11 backend's live test grabs, warps, scrolls and
+      # watches the clipboard for real instead of skipping.
       - name: Test
-        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace
+        run: xvfb-run -a cargo test --manifest-path src-tauri/Cargo.toml --workspace
 
   server:
     name: Sync server
