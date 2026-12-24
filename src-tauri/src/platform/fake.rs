@@ -116,14 +116,14 @@ impl WindowQuery for Fake {
 }
 
 impl PageInspector for Fake {
-    fn page_geometry(&self, _: i32, _: Duration) -> Option<PageGeometry> {
+    fn page_geometry(&self, _: i32, _: Option<super::Rect>, _: Duration) -> Option<PageGeometry> {
         let ((x, y), (w, h)) = self.display();
         Some(PageGeometry { window: (x, y, w, h), web_visible: None, tree_still_building: false })
     }
     fn browser_meta(&self, _: i32, _: &str) -> BrowserMeta {
         BrowserMeta { page_title: "Page".into(), url: "https://example.com/".into(), profile: String::new() }
     }
-    fn scroll_progress(&self, _: (f64, f64)) -> Option<Progress> {
+    fn scroll_progress(&self, _: (f64, f64), _: Option<super::Rect>) -> Option<Progress> {
         self.progress
     }
     fn release(&self) {
@@ -320,8 +320,8 @@ mod tests {
     fn inspector_reports_the_configured_scroll_position() {
         let p = Progress { offset: 10.0, extent: 1000.0, viewport: 100.0 };
         let f = Fake { screen: (8, 8), progress: Some(p), ..Default::default() };
-        assert_eq!(f.scroll_progress((0.0, 0.0)), Some(p));
-        assert!(f.page_geometry(42, Duration::ZERO).unwrap().web_visible.is_none());
+        assert_eq!(f.scroll_progress((0.0, 0.0), None), Some(p));
+        assert!(f.page_geometry(42, None, Duration::ZERO).unwrap().web_visible.is_none());
         assert_eq!(f.browser_meta(42, "Fake App").url, "https://example.com/");
         f.release();
         assert_eq!(*f.calls.lock().unwrap(), vec!["release"]);

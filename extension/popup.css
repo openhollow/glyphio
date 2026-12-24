@@ -1,0 +1,20 @@
+/* Glyphio's ink and brass (ui/shared/theme.css), light or dark with the browser. */
+:root { color-scheme: dark; --bg: #0b0c0f; --panel: #14161a; --line: rgba(255, 255, 255, 0.12); --text: #ecedef; --dim: #a6aab2; --brass: #d9a54a; }
+@media (prefers-color-scheme: light) {
+  :root { color-scheme: light; --bg: #fff; --panel: #f4f4f2; --line: rgba(0, 0, 0, 0.14); --text: #17181b; --dim: #5b5f66; --brass: #8a5f12; }
+}
+body { margin: 0; padding: 12px; width: 260px; background: var(--bg); color: var(--text); font: 13px/1.4 system-ui, sans-serif; }
+#modes { display: grid; gap: 6px; margin-bottom: 12px; }
+button { display: grid; text-align: left; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: inherit; font: inherit; cursor: pointer; }
+button:hover:not(:disabled), button:focus-visible { border-color: var(--brass); outline: none; }
+button:disabled { opacity: 0.5; cursor: default; }
+button span, #status, #note { color: var(--dim); font-size: 12px; }
+label { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; }
+input { accent-color: var(--brass); margin: 2px 0 0; }
+p { margin: 10px 0 0; }
+#problem { margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid #c0564a; }
+
+/* result.html */
+body.result { width: auto; max-width: 960px; margin: 0 auto; padding: 24px; }
+.bar { display: flex; gap: 8px; align-items: center; margin-bottom: 16px; }
+.result img { display: block; max-width: 100%; }

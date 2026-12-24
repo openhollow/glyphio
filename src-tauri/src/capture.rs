@@ -366,7 +366,7 @@ enum PageTarget {
 fn page_target(mode: CaptureMode, with_browser_details: bool) -> anyhow::Result<PageTarget> {
     let win = platform::current().windows.frontmost_window()?;
     let geometry = if platform::current().permissions.accessibility_trusted() {
-        platform::current().inspector.page_geometry(win.pid, PAGE_TREE_BUDGET)
+        platform::current().inspector.page_geometry(win.pid, None, PAGE_TREE_BUDGET)
     } else {
         None
     };

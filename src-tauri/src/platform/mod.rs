@@ -110,6 +110,10 @@ pub trait WindowQuery: Send + Sync {
     fn display_scale(&self, _x: f64, _y: f64) -> Option<f64> {
         None
     }
+    /// The front-most window under the pointer, not owned by Glyphio.
+    fn window_under_cursor(&self) -> Option<FrontWindow> {
+        None
+    }
     /// Name of the application that currently has focus (empty if unknown).
     fn foreground_app_name(&self) -> String;
     /// Whether the user's session is locked or switched away (fast user switching), so
@@ -118,12 +122,16 @@ pub trait WindowQuery: Send + Sync {
 }
 
 pub trait PageInspector: Send + Sync {
-    fn page_geometry(&self, pid: i32, budget: Duration) -> Option<PageGeometry>;
+    /// Where the page shows in one of `pid`'s windows: the one framed at `window`, or the
+    /// focused one.
+    fn page_geometry(&self, pid: i32, window: Option<Rect>, budget: Duration) -> Option<PageGeometry>;
     fn browser_meta(&self, pid: i32, app_name: &str) -> BrowserMeta;
     /// Scroll position of the container under `point` (global points): the page's web area
     /// when there is one, else the nearest native scroll area. Keeps the browser's tree warm.
     /// `None` when the platform cannot tell; callers then fall back to comparing pixels.
-    fn scroll_progress(&self, point: (f64, f64)) -> Option<Progress>;
+    /// `viewport` is where the page shows, when the caller knows: the page's own frame runs on
+    /// under the browser's toolbar once it is scrolled.
+    fn scroll_progress(&self, point: (f64, f64), viewport: Option<Rect>) -> Option<Progress>;
     /// Undo any accessibility opt-in still outstanding on a browser.
     fn release(&self);
     /// A way to run script in the page of `pid`'s front tab, when it is a browser that takes

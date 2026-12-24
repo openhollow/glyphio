@@ -17,7 +17,8 @@
 //! * **When images have arrived.** After each scroll the capture waits, briefly, for images
 //!   in view that are still loading.
 //!
-//! Everything the script changes is put back when the capture ends, however it ends.
+//! The capture starts at the top of the page. Everything the script changes is put back when it
+//! ends, however it ends, and the page returns to where the reader was.
 
 use std::time::{Duration, Instant};
 
@@ -27,91 +28,13 @@ use serde::Deserialize;
 use super::ScrollDriver;
 use crate::platform::{PageScript, Progress};
 
-/// The page-side helper, installed on first use and reused for the rest of the capture.
-/// `__CMD__` is replaced by the call to make; every call answers with a JSON string.
-const PRELUDE: &str = r#"(function () {
-  var g = window.__glyphio;
-  if (!g) {
-    g = window.__glyphio = { hidden: [], loose: [], el: null, start: 0 };
-    var doc = function (e) {
-      return e === document.scrollingElement || e === document.documentElement || e === document.body;
-    };
-    var scrollable = function (e) {
-      if (!e || e.nodeType !== 1) return false;
-      var o = getComputedStyle(e).overflowY;
-      return (o === 'auto' || o === 'scroll' || o === 'overlay') && e.scrollHeight > e.clientHeight + 1;
-    };
-    g.scroller = function () {
-      var root = document.scrollingElement || document.documentElement;
-      if (root.scrollHeight > root.clientHeight + 1 && getComputedStyle(root).overflowY !== 'hidden'
-          && (!document.body || getComputedStyle(document.body).overflowY !== 'hidden')) return root;
-      var e = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
-      while (e && !doc(e)) { if (scrollable(e)) return e; e = e.parentElement; }
-      return root;
-    };
-    g.state = function () {
-      var e = g.el, d = doc(e), vh = d ? innerHeight : e.clientHeight, pending = 0;
-      var imgs = document.images;
-      for (var i = 0; i < imgs.length && i < 5000; i++) {
-        var im = imgs[i];
-        if (im.complete) continue;
-        var r = im.getBoundingClientRect();
-        if (r.bottom > 0 && r.top < innerHeight && r.width > 0) pending++;
-      }
-      return { y: e.scrollTop, extent: e.scrollHeight, viewport: vh, inner: innerHeight, pending: pending };
-    };
-    g.prepare = function () {
-      g.el = g.scroller();
-      g.start = g.el.scrollTop;
-      g.behavior = [document.documentElement.style.getPropertyValue('scroll-behavior'),
-                    g.el.style.getPropertyValue('scroll-behavior')];
-      document.documentElement.style.setProperty('scroll-behavior', 'auto', 'important');
-      g.el.style.setProperty('scroll-behavior', 'auto', 'important');
-      return g.state();
-    };
-    g.to = function (y) { g.el.scrollTop = y; return g.state(); };
-    g.pin = function (all) {
-      var els = document.querySelectorAll('body *');
-      for (var i = 0; i < els.length; i++) {
-        var e = els[i];
-        if (e.__glyphio) continue;
-        var p = getComputedStyle(e).position;
-        if (p !== 'fixed' && p !== 'sticky') continue;
-        if (e.contains(g.el)) continue;
-        if (p === 'sticky') {
-          g.loose.push([e, e.style.getPropertyValue('position'), e.style.getPropertyPriority('position')]);
-          e.style.setProperty('position', 'relative', 'important');
-          e.__glyphio = 1;
-          continue;
-        }
-        var r = e.getBoundingClientRect();
-        if (!all && r.top <= 1 && r.bottom > 0 && r.height < innerHeight / 3 && r.width > innerWidth / 2) continue;
-        g.hidden.push([e, e.style.getPropertyValue('visibility'), e.style.getPropertyPriority('visibility')]);
-        e.style.setProperty('visibility', 'hidden', 'important');
-        e.__glyphio = 1;
-      }
-      return g.state();
-    };
-    g.restore = function () {
-      var put = function (list, prop) {
-        for (var i = 0; i < list.length; i++) {
-          var x = list[i];
-          if (x[1]) x[0].style.setProperty(prop, x[1], x[2]); else x[0].style.removeProperty(prop);
-          delete x[0].__glyphio;
-        }
-      };
-      put(g.hidden, 'visibility');
-      put(g.loose, 'position');
-      g.el.scrollTop = g.start;
-      var set = function (e, v) { if (v) e.style.setProperty('scroll-behavior', v); else e.style.removeProperty('scroll-behavior'); };
-      set(document.documentElement, g.behavior[0]);
-      if (g.el !== document.documentElement) set(g.el, g.behavior[1]);
-      delete window.__glyphio;
-      return { y: 0, extent: 0, viewport: 0, inner: 0, pending: 0 };
-    };
-  }
-  return JSON.stringify(g.__CMD__);
-})()"#;
+/// The page-side helper, shared with the browser extension and installed on first use.
+const HELPER: &str = include_str!("../../../../extension/page-helper.js");
+
+/// The script for one call: install the helper if it isn't there, then answer with JSON.
+fn script_for(cmd: &str) -> String {
+    format!("(function () {{\n{HELPER}\nreturn JSON.stringify(window.__glyphio.{cmd});\n}})()")
+}
 
 /// What the page reports after every call, in CSS pixels.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
@@ -200,7 +123,7 @@ impl<D: ScrollDriver> PageDriver<D> {
 }
 
 fn call(script: &mut dyn PageScript, cmd: &str) -> anyhow::Result<PageState> {
-    let answer = script.run(&PRELUDE.replace("__CMD__", cmd))?;
+    let answer = script.run(&script_for(cmd))?;
     serde_json::from_str(&answer).map_err(|e| anyhow::anyhow!("page answered {answer:?}: {e}"))
 }
 
@@ -277,7 +200,7 @@ mod tests {
 
     impl PageScript for FakePage {
         fn run(&mut self, js: &str) -> anyhow::Result<String> {
-            let cmd = js.rsplit("JSON.stringify(g.").next().unwrap().split(')').next().unwrap().to_string() + ")";
+            let cmd = js.rsplit("JSON.stringify(window.__glyphio.").next().unwrap().split(')').next().unwrap().to_string() + ")";
             self.calls.lock().unwrap().push(cmd.clone());
             let mut s = self.state.lock().unwrap();
             let mut pending = 0;
@@ -313,9 +236,9 @@ mod tests {
 
     #[test]
     fn the_command_reaches_the_page_inside_the_helper() {
-        let js = PRELUDE.replace("__CMD__", "to(120)");
-        assert!(js.contains("JSON.stringify(g.to(120))"));
-        assert!(!js.contains("__CMD__"));
+        let js = script_for("to(120)");
+        assert!(js.contains("return JSON.stringify(window.__glyphio.to(120));"));
+        assert!(js.contains("g.prepare = function"), "the helper travels with it");
     }
 
     #[test]

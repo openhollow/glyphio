@@ -85,13 +85,13 @@ impl WindowQuery for Unsupported {
 }
 
 impl PageInspector for Unsupported {
-    fn page_geometry(&self, _: i32, _: Duration) -> Option<PageGeometry> {
+    fn page_geometry(&self, _: i32, _: Option<super::Rect>, _: Duration) -> Option<PageGeometry> {
         None
     }
     fn browser_meta(&self, _: i32, _: &str) -> BrowserMeta {
         BrowserMeta::default()
     }
-    fn scroll_progress(&self, _: (f64, f64)) -> Option<Progress> {
+    fn scroll_progress(&self, _: (f64, f64), _: Option<super::Rect>) -> Option<Progress> {
         None
     }
     fn release(&self) {}
@@ -248,7 +248,7 @@ mod tests {
         assert!(p.picker.pick(PickKind::Region).is_err());
         assert!(p.capturer.rect_session((0.0, 0.0, 1.0, 1.0)).unwrap().frame().is_err());
         assert!(p.windows.frontmost_window().is_err());
-        assert!(p.inspector.scroll_progress((0.0, 0.0)).is_none());
+        assert!(p.inspector.scroll_progress((0.0, 0.0), None).is_none());
         assert!(p.input.send_paste().is_err() && !p.input.can_send_paste());
         assert!(!p.permissions.accessibility_trusted());
         assert!(matches!(p.autostart.set_enabled(true), Outcome::Failed(_)));

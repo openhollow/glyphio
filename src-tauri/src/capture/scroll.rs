@@ -31,7 +31,7 @@ use crate::platform::{Progress, RectSession};
 #[cfg(test)]
 mod fixtures;
 mod page;
-mod png_stream;
+pub(crate) mod png_stream;
 mod stitch;
 mod aim;
 
@@ -122,6 +122,8 @@ struct PlatformDriver {
     session: Reused,
     /// Where the wheel events land; the region's centre until [`aim`] picks another point.
     aim: Option<(f64, f64)>,
+    /// The region is a page's own viewport, not a rectangle dragged somewhere inside one.
+    whole_page: bool,
 }
 
 impl ScrollDriver for PlatformDriver {
@@ -145,7 +147,7 @@ impl ScrollDriver for PlatformDriver {
     /// Asked at the point the wheel events land, where the pointer is parked. Also keeps the browser's accessibility tree warm for the whole capture.
     fn progress(&mut self, rect: (f64, f64, f64, f64)) -> Option<Progress> {
         let point = self.aim.unwrap_or((rect.0 + rect.2 / 2.0, rect.1 + rect.3 / 2.0));
-        crate::platform::current().inspector.scroll_progress(point)
+        crate::platform::current().inspector.scroll_progress(point, self.whole_page.then_some(rect))
     }
 }
 
@@ -229,13 +231,14 @@ pub fn capture(
         .page
         .as_ref()
         .and_then(|(pid, app)| crate::platform::current().inspector.page_script(*pid, app));
-    let assisted = script.and_then(|s| page::PageDriver::begin(PlatformDriver::default(), s, job.rect));
+    let pixels = || PlatformDriver { whole_page: job.page.is_some(), ..Default::default() };
+    let assisted = script.and_then(|s| page::PageDriver::begin(pixels(), s, job.rect));
     let result = match assisted {
         Some(mut driver) => {
             log::info!("scrolling capture: scrolling the page from inside");
             capture_loop(&job, &mut driver, &mut control)
         }
-        None => aimed_capture(&job, &mut PlatformDriver::default(), &mut control),
+        None => aimed_capture(&job, &mut pixels(), &mut control),
     };
     // Give the pointer back where we found it — but only if it is still where we put it. If the
     // user has moved it themselves (that's what pauses the capture), yanking it back would be

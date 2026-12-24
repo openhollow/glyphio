@@ -13,7 +13,7 @@
 //! permission.
 
 use crate::platform::titles::{is_web_address, split_window_title};
-use crate::platform::{BrowserMeta, PageGeometry, Progress};
+use crate::platform::{BrowserMeta, PageGeometry, Progress, Rect};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -68,7 +68,7 @@ extern "C" {
 /// `budget` is how long to keep waiting for a web area that isn't there yet: a browser that
 /// has never had an assistive client attached takes ~2s to build its tree and push it to the
 /// browser process. The wait is paid once per browser — see [`enable_web_accessibility`].
-pub(crate) fn page_geometry(pid: i32, budget: Duration) -> Option<PageGeometry> {
+pub(crate) fn page_geometry(pid: i32, window: Option<Rect>, budget: Duration) -> Option<PageGeometry> {
     if pid <= 0 {
         return None;
     }
@@ -80,7 +80,7 @@ pub(crate) fn page_geometry(pid: i32, budget: Duration) -> Option<PageGeometry> 
 
     // Free pass first: Safari, and any browser already opted in (by us moments ago, or by a
     // screen reader), answer at once.
-    let mut geometry = read_geometry(&app);
+    let mut geometry = read_geometry(&app, pid, window);
     if geometry.as_ref().is_some_and(|g| g.web_visible.is_some()) {
         keep_warm(pid);
         return geometry;
@@ -94,7 +94,7 @@ pub(crate) fn page_geometry(pid: i32, budget: Duration) -> Option<PageGeometry> 
     let deadline = Instant::now() + if building { budget } else { SETTLE };
     while Instant::now() < deadline {
         std::thread::sleep(POLL_INTERVAL);
-        if let Some(g) = read_geometry(&app) {
+        if let Some(g) = read_geometry(&app, pid, window) {
             let found = g.web_visible.is_some();
             geometry = Some(g);
             if found {
@@ -206,15 +206,97 @@ fn warmed<T>(f: impl FnOnce(&mut HashMap<i32, Instant>) -> T) -> T {
     f(guard.get_or_insert_with(HashMap::new))
 }
 
-/// One pass over the focused window: its frame, plus the visible web area if the tree has one.
-fn read_geometry(app: &CFType) -> Option<PageGeometry> {
-    let window = copy_attr(app, "AXFocusedWindow").or_else(|| copy_attr(app, "AXMainWindow"))?;
+/// One pass over a window: its frame, plus where the page shows in it if the tree has one.
+///
+/// A web area's own frame is not that. Once a page is scrolled its frame starts above the
+/// window's content and runs on under the tabs, address bar and bookmarks, so clipping it to the
+/// window alone puts all of those in the picture. The scroll view around it, the window's
+/// toolbars, and the toolbar strips a browser floats over its page (windows of their own in full
+/// screen) say where the page really begins.
+fn read_geometry(app: &CFType, pid: i32, at: Option<Rect>) -> Option<PageGeometry> {
+    let window = match at {
+        Some(at) => children_of_array(&copy_attr(app, "AXWindows")?)
+            .into_iter()
+            .find(|w| bounds(w).is_some_and(|f| same_frame(f, at)))?,
+        None => copy_attr(app, "AXFocusedWindow").or_else(|| copy_attr(app, "AXMainWindow"))?,
+    };
     let frame = bounds(&window)?;
-    let web_visible = find_web_area(window)
-        .as_ref()
-        .and_then(bounds)
-        .and_then(|web| intersect(web, frame));
+    let mut layout = window_layout(window, frame);
+    layout.bars.extend(super::capture::toolbar_strips(pid, frame));
+    let web_visible = layout.web.and_then(|web| below_bars(web, layout.bars));
     Some(PageGeometry { window: frame, web_visible, tree_still_building: false })
+}
+
+fn same_frame(a: Rect, b: Rect) -> bool {
+    const SLACK: f64 = 2.0;
+    [(a.0, b.0), (a.1, b.1), (a.2, b.2), (a.3, b.3)].iter().all(|(a, b)| (a - b).abs() <= SLACK)
+}
+
+/// What one walk of a window's tree finds: the visible part of its page, and its toolbars.
+struct WindowLayout {
+    web: Option<Rect>,
+    bars: Vec<Rect>,
+}
+
+/// Breadth-first over the browser's own interface. Pages are measured, never entered, so a
+/// `role="toolbar"` in the page is not mistaken for the browser's. Of several web areas (docked
+/// developer tools, a sidebar) the largest is the page. The caps keep an enormous tree from
+/// stalling the capture.
+fn window_layout(window: CFType, frame: Rect) -> WindowLayout {
+    const MAX_NODES: usize = 4000;
+    const MAX_DEPTH: usize = 40;
+    /// Once there is a page, how much longer to look for a larger one and for toolbars.
+    const REST: Duration = Duration::from_millis(400);
+    let mut found = WindowLayout { web: None, bars: Vec::new() };
+    let mut deadline: Option<Instant> = None;
+    let mut queue = std::collections::VecDeque::from([(window, frame, 0usize)]);
+    let mut visited = 0usize;
+    while let Some((el, mut clip, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > MAX_NODES || deadline.is_some_and(|d| Instant::now() > d) {
+            break;
+        }
+        match role(&el).as_deref() {
+            Some("AXWebArea") => {
+                if let Some(shown) = bounds(&el).and_then(|b| intersect(b, clip)) {
+                    if found.web.is_none_or(|w| shown.2 * shown.3 > w.2 * w.3) {
+                        found.web = Some(shown);
+                    }
+                    deadline.get_or_insert_with(|| Instant::now() + REST);
+                }
+                continue;
+            }
+            Some("AXToolbar") => {
+                found.bars.extend(frame_of(&el));
+                continue;
+            }
+            Some("AXScrollArea") => match bounds(&el).and_then(|b| intersect(b, clip)) {
+                Some(shown) => clip = shown,
+                None => continue, // collapsed or out of sight: nothing in it shows
+            },
+            _ => {}
+        }
+        if depth < MAX_DEPTH {
+            queue.extend(children(&el).into_iter().map(|c| (c, clip, depth + 1)));
+        }
+    }
+    found
+}
+
+/// The part of a page left once the bars lying over its top are taken off. A bar counts when it
+/// starts at or above the page's top edge and spans at least half its width, so a panel inside
+/// or beside the page takes nothing away.
+fn below_bars(page: Rect, mut bars: Vec<Rect>) -> Option<Rect> {
+    let (x, mut y, w, h) = page;
+    let bottom = y + h;
+    bars.sort_by(|a, b| a.1.total_cmp(&b.1));
+    for (bx, by, bw, bh) in bars {
+        let across = (bx + bw).min(x + w) - bx.max(x);
+        if by <= y + 1.0 && across >= w / 2.0 && by + bh > y && by + bh < bottom {
+            y = by + bh;
+        }
+    }
+    (bottom - y >= 40.0).then_some((x, y, w, bottom - y))
 }
 
 /// Scroll position of the container under `point`, read from the accessibility tree.
@@ -223,7 +305,7 @@ fn read_geometry(app: &CFType) -> Option<PageGeometry> {
 /// the chain, so a nested scroller inside the page moves nothing here; otherwise the nearest
 /// `AXScrollArea` answers from its vertical scroll bar. The owning browser's tree is kept
 /// warm for as long as the capture keeps asking, and released by the usual cooldown.
-pub(crate) fn scroll_progress(point: (f64, f64)) -> Option<Progress> {
+pub(crate) fn scroll_progress(point: (f64, f64), viewport: Option<Rect>) -> Option<Progress> {
     let system = unsafe { AXUIElementCreateSystemWide() };
     if system.is_null() {
         return None;
@@ -244,7 +326,7 @@ pub(crate) fn scroll_progress(point: (f64, f64)) -> Option<Progress> {
     let mut scroll_area: Option<CFType> = None;
     for _ in 0..40 {
         match role(&el).as_deref() {
-            Some("AXWebArea") => return web_progress(&el),
+            Some("AXWebArea") => return web_progress(&el, viewport),
             Some("AXScrollArea") if scroll_area.is_none() => scroll_area = Some(el.clone()),
             _ => {}
         }
@@ -256,12 +338,22 @@ pub(crate) fn scroll_progress(point: (f64, f64)) -> Option<Progress> {
     scroll_area.as_ref().and_then(scroll_area_progress)
 }
 
-/// A web area reports its full document frame; the visible part is that frame clipped to the
-/// window, so the gap between the two tops is the offset.
-fn web_progress(web: &CFType) -> Option<Progress> {
+/// A web area reports its full document frame, so the gap between its top and the viewport's is
+/// the offset. Without the caller's `viewport` the frame is clipped to the window and the scroll
+/// view, which leaves the offset short by any toolbar the page runs under.
+fn web_progress(web: &CFType, viewport: Option<Rect>) -> Option<Progress> {
     let frame = bounds(web)?;
-    let win = bounds(&copy_attr(web, "AXWindow")?)?;
-    let visible = intersect(frame, win)?;
+    let visible = match viewport {
+        Some(v) => v,
+        None => {
+            let shown = intersect(frame, bounds(&copy_attr(web, "AXWindow")?)?)?;
+            copy_attr(web, "AXParent")
+                .filter(|p| role(p).as_deref() == Some("AXScrollArea"))
+                .and_then(|p| bounds(&p))
+                .and_then(|area| intersect(shown, area))
+                .unwrap_or(shown)
+        }
+    };
     Progress::from_web_area(frame, visible)
 }
 
@@ -457,7 +549,13 @@ fn children_of_array(v: &CFType) -> Vec<CFType> {
     out
 }
 
-fn bounds(el: &CFType) -> Option<(f64, f64, f64, f64)> {
+/// An element's frame, unless it is too small to be a page or a window (collapsed panes,
+/// background tabs mid-layout).
+fn bounds(el: &CFType) -> Option<Rect> {
+    frame_of(el).filter(|b| b.2 >= 40.0 && b.3 >= 40.0)
+}
+
+fn frame_of(el: &CFType) -> Option<Rect> {
     let pos = copy_attr(el, "AXPosition")?;
     let size = copy_attr(el, "AXSize")?;
     let mut p = CGPoint::new(0.0, 0.0);
@@ -466,9 +564,40 @@ fn bounds(el: &CFType) -> Option<(f64, f64, f64, f64)> {
         AXValueGetValue(pos.as_CFTypeRef(), AX_VALUE_CGPOINT, &mut p as *mut _ as *mut _)
             && AXValueGetValue(size.as_CFTypeRef(), AX_VALUE_CGSIZE, &mut s as *mut _ as *mut _)
     };
-    // Reject degenerate areas (collapsed panes, background tabs mid-layout).
-    if !ok || s.width < 40.0 || s.height < 40.0 {
-        return None;
+    ok.then_some((p.x, p.y, s.width, s.height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::below_bars;
+
+    #[test]
+    fn a_page_starts_below_the_tabs_address_bar_and_bookmarks() {
+        // Scrolled, the page's frame clipped to the window starts at the window's own top.
+        let page = (0.0, 30.0, 1200.0, 900.0);
+        let tabs = (0.0, 30.0, 1200.0, 40.0);
+        let address = (0.0, 70.0, 1200.0, 44.0);
+        let bookmarks = (0.0, 114.0, 1200.0, 30.0);
+        assert_eq!(below_bars(page, vec![bookmarks, tabs, address]), Some((0.0, 144.0, 1200.0, 786.0)));
     }
-    Some((p.x, p.y, s.width, s.height))
+
+    #[test]
+    fn a_full_screen_strip_is_taken_off_and_a_sidebar_beside_the_page_is_not() {
+        // Measured on a 3440×1440 display: a 68 pt strip across the top, tabs in a side bar.
+        let page = (52.0, 0.0, 3388.0, 1440.0);
+        let strip = (0.0, 0.0, 3440.0, 68.0);
+        let side = (0.0, 0.0, 52.0, 1440.0);
+        assert_eq!(below_bars(page, vec![strip, side]), Some((52.0, 68.0, 3388.0, 1372.0)));
+    }
+
+    #[test]
+    fn a_page_already_clear_of_the_bars_keeps_every_row() {
+        let page = (0.0, 144.0, 1200.0, 786.0);
+        let bars = vec![
+            (0.0, 30.0, 1200.0, 114.0),   // the browser's, ending where the page starts
+            (0.0, 500.0, 1200.0, 40.0),   // something lower down
+            (900.0, 100.0, 300.0, 300.0), // a popover over one corner
+        ];
+        assert_eq!(below_bars(page, bars), Some(page));
+    }
 }
