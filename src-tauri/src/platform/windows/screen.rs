@@ -165,7 +165,7 @@ impl Canvas {
         let pixels = self.pixels();
         let mut out = Vec::with_capacity(w * h * 4);
         for row in pixels.chunks_exact(stride).skip(y).take(h) {
-            for p in row[x * 4..(x + w) * 4].chunks_exact(4) {
+            for p in row[x * 4..(x + w) * 4].as_chunks::<4>().0 {
                 out.extend_from_slice(&[p[2], p[1], p[0], 255]);
             }
         }

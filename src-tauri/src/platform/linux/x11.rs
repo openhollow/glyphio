@@ -184,7 +184,7 @@ fn intersect(a: Rect, b: Rect) -> Option<Rect> {
 /// 32-bit ZPixmap pixels (blue, green, red, pad on a little-endian server) to opaque RGBA.
 fn bgrx_to_rgba(data: &[u8], lsb_first: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
-    for px in data.chunks_exact(4) {
+    for px in data.as_chunks::<4>().0 {
         let (r, g, b) = if lsb_first { (px[2], px[1], px[0]) } else { (px[1], px[2], px[3]) };
         out.extend_from_slice(&[r, g, b, 255]);
     }

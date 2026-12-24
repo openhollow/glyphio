@@ -91,7 +91,7 @@ mod tests {
         let shot = window_shot(400, 300, 60); // a 200×150 pt window with 30 pt of toolbar
         let page = crop_to_page(&shot, (10.0, 20.0, 200.0, 150.0), (10.0, 50.0, 200.0, 120.0)).unwrap();
         assert_eq!((page.width, page.height), (400, 240));
-        assert!(page.rgba.chunks_exact(4).all(|p| p == [0, 0, 255, 255]), "a toolbar row is left");
+        assert!(page.rgba.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 255, 255]), "a toolbar row is left");
         assert_eq!(page.title, "Page");
     }
 
