@@ -14,6 +14,8 @@ setup guides.
 | Implement a compatible sync service or client | [Sync protocol v1](SYNC-PROTOCOL.md) |
 | Windows support | [Windows support](WINDOWS.md) |
 | Linux support and the portable copy | [Linux support](LINUX.md) |
+| Publish the browser extension to the Chrome and Mozilla stores | [Publishing the extension](EXTENSION-STORES.md) |
+| What the browser extension handles and where it goes | [Extension privacy policy](EXTENSION-PRIVACY.md) |
 
 Repository-level guides live alongside the code they describe:
 
