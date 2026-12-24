@@ -1,10 +1,10 @@
 # Linux support
 
 Status: **in progress**. The app builds, tests and starts on Linux. Process control, the login
-item and install detection are real, and so is the portable data folder. Capture, window
-queries, input, the clipboard counter and permissions still answer through
-`src/platform/unsupported.rs`, and there is no engine sidecar or package yet. This document is
-the plan the remaining pieces follow, and it is updated as each one lands.
+item, install detection and the portable data folder are real (step 1). So are capture,
+window queries, input and the clipboard on X11, and capture through the screenshot portal on
+Wayland (step 2). Hotkeys on Wayland, the engine sidecar and packages are still to come. This
+document is the plan the remaining pieces follow, and it is updated as each one lands.
 
 ## The short version
 
@@ -16,11 +16,11 @@ portals offer, and the rest is switched off with an explanation instead of faili
 
 | Capability | X11 | Wayland |
 | --- | --- | --- |
-| Visible screen, front window, region | XGetImage over `x11rb`; region from our own picker or the screenshot portal | `org.freedesktop.portal.Screenshot`. Its interactive mode is the region picker |
+| Visible screen, front window, region | `GetImage` over `x11rb`. The region picker is the screenshot portal, or `slop` where there is no portal | `org.freedesktop.portal.Screenshot`. Its interactive mode is the region picker. "Visible" is the whole desktop, since Wayland won't say where the cursor is |
 | Front window details (title, pid, bounds) | `_NET_ACTIVE_WINDOW`, `_NET_WM_PID`, `_NET_WM_NAME` | Not available. Window modes fall back to the portal picker |
 | Scrolling capture | XTest scroll events plus the pure stitcher | Off: there is no input injection |
 | Paste into the front app | XTest Ctrl+V | Off: Glyphio copies and says "press Ctrl+V" |
-| Clipboard history | Text and images through the clipboard plugin, with a content hash standing in for macOS's change counter | Same, through `wl-data-control` where the compositor offers it (wlroots, KDE). GNOME doesn't, so history only sees copies made while a Glyphio window has focus |
+| Clipboard history | Text and images through the clipboard plugin. XFixes owner-change events stand in for macOS's change counter | Owner changes are seen through XWayland, which most compositors keep in sync with the Wayland clipboard. A native `wl-data-control` watcher is a later option |
 | Concealed clipboard (password managers) | `x-kde-passwordManagerHint` target | Same |
 | Global hotkeys | `tauri-plugin-global-shortcut` | `org.freedesktop.portal.GlobalShortcuts` (KDE, GNOME 48+), else a `glyphio --capture <mode>` command the user binds in their desktop's settings |
 | Text expansion (engine) | espanso's X11 backend | espanso's Wayland backend over evdev/uinput, which needs the user in the `input` group |
@@ -59,11 +59,12 @@ Each step is one pull request and leaves the tree green on all three CI jobs.
    The data root is added to the asset-protocol scope at runtime. The engine's runtime folder
    moves to `$XDG_RUNTIME_DIR` (or the temp folder) when a deep data root would make its
    socket paths too long. An `App (Linux)` CI job builds and tests the app on Ubuntu.
-2. **Capture, clipboard and paste.** X11 backend with `x11rb`, the portal backend with `ashpd`,
-   picked at runtime from `XDG_SESSION_TYPE`/`WAYLAND_DISPLAY`. Our own region picker on X11 is a
-   frozen-screenshot overlay window, the same shape as the one `WINDOWS.md` calls the long pole.
-   It is shared with Windows when that port resumes. Setup gets a Linux step list (no macOS
-   permission steps) and a `linux` platform branch in `ui/`.
+2. **Capture, clipboard and paste** (done). An X11 backend with `x11rb`
+   (`src/platform/linux/x11.rs`) and the portal with `ashpd` (`portal.rs`), chosen once from
+   `WAYLAND_DISPLAY`/`XDG_SESSION_TYPE`. Rather than drawing our own overlay, the region picker
+   is the desktop's own, through the portal. That works on X11 and Wayland, and `slop` is the
+   fallback on bare window managers. What Wayland can't do refuses with a reason. The CI job
+   runs the tests under Xvfb, so the X11 code is exercised for real.
 3. **Hotkeys.** The GlobalShortcuts portal on Wayland, plus `glyphio --capture <mode>` handled
    through the single-instance plugin, so any desktop can bind a key to it.
 4. **Engine sidecar.** Built on the espanso 2.4 rebase, which brings upstream's newer Wayland

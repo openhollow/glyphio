@@ -70,6 +70,12 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # Linux only: `src/platform/linux`.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+# X11: screen grabs, the window list, the pointer, XTest input and clipboard-owner events.
+# Pure Rust, already in the tree through tao.
+x11rb = { version = "0.13", features = ["randr", "xtest", "xfixes"] }
+# The desktop's screenshot portal: the region picker everywhere, and the only way to capture
+# on Wayland. zbus is already in the tree through the keyring.
+ashpd = { version = "0.12", default-features = false, features = ["tokio"] }
 
 [features]
 # macOS diagnostics that call the OS directly (`src/platform/macos/probes`). Off by default so
