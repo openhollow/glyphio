@@ -112,9 +112,9 @@ adds snip, visible area, full page and full window to the browser's toolbar.
    **Show extension folder**.
 2. Chrome, Edge, Brave, Vivaldi, Arc, Opera: open `chrome://extensions`, turn on **Developer
    mode**, and drop the `extension` folder on the page.
-3. Firefox (128 or later): open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
+3. Firefox (140 or later): open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
    Add-on** and pick `manifest.json` in that folder. Firefox removes it when it quits; keeping it
-   needs a copy signed by Mozilla, which Glyphio does not publish yet.
+   needs a copy signed by Mozilla, which is not [published](EXTENSION-STORES.md) yet.
 4. To let Glyphio's own Scrolling Page shortcut use it, tick **Let Glyphio's own shortcuts capture
    full pages here** in the extension's popup.
 

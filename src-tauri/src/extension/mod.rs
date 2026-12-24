@@ -36,8 +36,10 @@ use crate::AppState;
 use picture::Picture;
 use wire::{FromBrowser, Introduction, ToBrowser};
 
-/// Fixed by the public key in `extension/manifest.json`.
-pub const CHROMIUM_ID: &str = "ppfiiipbbahgdgnemnoplkckigblgcap";
+/// Every ID the extension has in Chromium browsers. The first is the copy loaded from the app's
+/// folder, fixed by the public key in `extension/manifest.json`; the Chrome Web Store gives its
+/// copy an ID of its own, which is added here (see `docs/EXTENSION-STORES.md`).
+pub const CHROMIUM_IDS: &[&str] = &["ppfiiipbbahgdgnemnoplkckigblgcap"];
 pub const FIREFOX_ID: &str = "extension@glyphio.app";
 pub(crate) const NATIVE_NAME: &str = "io.glyphio.app";
 

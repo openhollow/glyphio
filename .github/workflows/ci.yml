@@ -198,6 +198,14 @@ jobs:
             exit 1
           }
 
+      # Mozilla's own checker, on the package it would receive.
+      - name: The extension's store packages build and pass
+        run: |
+          set -euo pipefail
+          scripts/package-extension.sh
+          unzip -q dist/extension/glyphio-firefox-*.zip -d "$RUNNER_TEMP/firefox"
+          npx --yes web-ext@10.10.0 lint -s "$RUNNER_TEMP/firefox"
+
       - name: OS code stays under src-tauri/src/platform
         run: scripts/check-platform-boundary.sh
 

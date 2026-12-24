@@ -8,7 +8,7 @@ use anyhow::Context;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
-use super::{CHROMIUM_ID, FIREFOX_ID, NATIVE_NAME};
+use super::{CHROMIUM_IDS, FIREFOX_ID, NATIVE_NAME};
 use crate::install::Location;
 use crate::platform::{BrowserFamily, BrowserFolder};
 use crate::AppState;
@@ -33,6 +33,11 @@ fn file(b: &BrowserFolder) -> std::path::PathBuf {
     b.manifests.join(format!("{NATIVE_NAME}.json"))
 }
 
+/// How Chromium names each copy of the extension, here and when it starts the relay.
+pub fn chromium_origins() -> Vec<String> {
+    CHROMIUM_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect()
+}
+
 fn manifest(family: BrowserFamily, exe: &Path) -> serde_json::Value {
     let mut m = serde_json::json!({
         "name": NATIVE_NAME,
@@ -41,7 +46,7 @@ fn manifest(family: BrowserFamily, exe: &Path) -> serde_json::Value {
         "type": "stdio",
     });
     match family {
-        BrowserFamily::Chromium => m["allowed_origins"] = serde_json::json!([format!("chrome-extension://{CHROMIUM_ID}/")]),
+        BrowserFamily::Chromium => m["allowed_origins"] = serde_json::json!(chromium_origins()),
         BrowserFamily::Firefox => m["allowed_extensions"] = serde_json::json!([FIREFOX_ID]),
     }
     m
@@ -55,10 +60,19 @@ fn installed(all: Vec<BrowserFolder>) -> Vec<BrowserFolder> {
     all.into_iter().filter(|b| b.profile.is_dir()).collect()
 }
 
+/// What a browser has been told, if anything.
+fn told(b: &BrowserFolder) -> Option<serde_json::Value> {
+    serde_json::from_slice(&std::fs::read(file(b)).ok()?).ok()
+}
+
 /// The executable a browser's manifest points at, if it has one.
 fn target(b: &BrowserFolder) -> Option<std::path::PathBuf> {
-    let m: serde_json::Value = serde_json::from_slice(&std::fs::read(file(b)).ok()?).ok()?;
-    m["path"].as_str().map(Into::into)
+    told(b)?["path"].as_str().map(Into::into)
+}
+
+/// Connected once, but to where the app was before or without an extension ID added since.
+fn outdated(b: &BrowserFolder, exe: &Path) -> bool {
+    told(b).is_some_and(|m| m != manifest(b.family, exe))
 }
 
 fn write(b: &BrowserFolder, exe: &Path) -> anyhow::Result<()> {
@@ -76,8 +90,8 @@ fn status_of(all: Vec<BrowserFolder>, exe: &Path) -> Vec<BrowserStatus> {
         .collect()
 }
 
-/// After an update moved the app, point the browsers already connected at where it is now. Only
-/// an installed copy does this: a development build must not take the connection over.
+/// After an update moved the app or gave the extension another ID, tell the browsers already
+/// connected. Only an installed copy does this: a development build must not take the connection over.
 pub fn follow_app(app: &AppHandle) {
     let place = crate::install::current(app).location;
     let installed = matches!(place, Location::Applications | Location::UserApplications)
@@ -87,7 +101,7 @@ pub fn follow_app(app: &AppHandle) {
     }
     let Some(exe) = crate::platform::current().install.program() else { return };
     for b in crate::platform::current().install.browser_folders() {
-        if target(&b).is_some_and(|t| t != exe) {
+        if outdated(&b, &exe) {
             if let Err(e) = write(&b, &exe) {
                 log::warn!("browser connection not updated: {e:#}");
             }
@@ -173,9 +187,24 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_is_outdated_when_the_app_moved_or_the_extension_gained_an_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = Path::new("/Applications/Glyphio.app/x");
+        let b = browser(dir.path(), "Here", BrowserFamily::Chromium);
+        assert!(!outdated(&b, exe), "never connected, so left alone");
+        write(&b, exe).unwrap();
+        assert!(!outdated(&b, exe));
+        assert!(outdated(&b, Path::new("/elsewhere/x")));
+        let mut m = told(&b).unwrap();
+        m["allowed_origins"] = serde_json::json!(["chrome-extension://older/"]);
+        std::fs::write(file(&b), m.to_string()).unwrap();
+        assert!(outdated(&b, exe));
+    }
+
+    #[test]
     fn each_family_is_told_about_our_extension_only_in_its_own_words() {
         let c = manifest(BrowserFamily::Chromium, Path::new("/x"));
-        assert_eq!(c["allowed_origins"][0], format!("chrome-extension://{CHROMIUM_ID}/"));
+        assert_eq!(c["allowed_origins"], serde_json::json!(chromium_origins()));
         assert!(c.get("allowed_extensions").is_none());
         let f = manifest(BrowserFamily::Firefox, Path::new("/x"));
         assert_eq!(f["allowed_extensions"][0], FIREFOX_ID);

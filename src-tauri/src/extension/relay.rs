@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::wire::{self, FromBrowser, Introduction, ToBrowser};
-use super::{CHROMIUM_ID, FIREFOX_ID};
+use super::{manifests, FIREFOX_ID};
 use crate::platform::local_socket::{self, Ends};
 
 /// How long a cold start may take before the extension is told the app did not answer.
@@ -16,8 +16,8 @@ const START: Duration = Duration::from_secs(12);
 /// Whether a browser started this process for the extension: Chromium passes the extension's
 /// origin, Firefox the manifest's path and the extension's id.
 pub fn started_by_browser(args: impl IntoIterator<Item = String>) -> bool {
-    let origin = format!("chrome-extension://{CHROMIUM_ID}/");
-    args.into_iter().skip(1).any(|a| a == origin || a == FIREFOX_ID)
+    let origins = manifests::chromium_origins();
+    args.into_iter().skip(1).any(|a| a == FIREFOX_ID || origins.contains(&a))
 }
 
 /// Relay until either side closes. Returns the process's exit code.
@@ -100,7 +100,7 @@ mod tests {
 
     #[test]
     fn only_our_own_extension_starts_the_relay() {
-        let ours = format!("chrome-extension://{CHROMIUM_ID}/");
+        let ours = manifests::chromium_origins().remove(0);
         assert!(started_by_browser(args(&["glyphio", &ours])));
         assert!(started_by_browser(args(&["glyphio", "/x/io.glyphio.app.json", FIREFOX_ID])));
         assert!(!started_by_browser(args(&["glyphio", "chrome-extension://someoneelse/"])));
