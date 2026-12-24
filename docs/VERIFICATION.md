@@ -155,6 +155,10 @@ after the menu-bar indicator changes.
 | Full Window picker, editor delivery | The picker remains usable, Glyphio does not cover the target, and the selected window is delivered to history and clipboard. | |
 | Frontmost Window, editor delivery | The originally frontmost non-Glyphio window is captured without Glyphio stealing focus. | |
 | Browser Page, editor delivery | Only browser content is captured and the active/success states remain visible in the menu bar. | |
+| Browser Page after scrolling down, bookmarks bar shown (Safari, Chrome, Firefox; windowed and full screen) | No row of tabs, address bar or bookmarks at the top, and no page row missing. | |
+| Frontmost Window and Full Window on a browser, "just the page" on, then off | On: the page alone. Off: the whole window. An app that is not a browser is always whole. | |
+| Extension: snip, visible area, full page, full window (Chrome, Firefox) | Each reaches History, clipboard and the configured surface; the page returns to where it was. | |
+| Scrolling Page with the extension connected and allowed on all sites | The log shows no pixel fallback; Escape keeps the rows so far; a private window falls back to Glyphio's own capture. | |
 | Scrolling Area, editor delivery | The indicator stays active through selection and scrolling; progress is not silent; stitched output reaches history and clipboard. | |
 | Scrolling Page, editor delivery | The indicator stays active for the whole page capture and the target browser remains frontmost. | |
 | Escape during Scrolling Area and Scrolling Page | Escape finishes early, retains frames already captured, produces a usable history item, and returns Escape to the target app afterwards. | |
