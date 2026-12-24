@@ -157,6 +157,10 @@ pub trait InputInjector: Send + Sync {
     fn largest_scroll(&self) -> i32 {
         10
     }
+    /// Whether other apps can be scrolled at all, asked before the user drags an area to scroll.
+    fn can_scroll(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
     fn cursor_position(&self) -> Option<(f64, f64)>;
     fn warp_cursor(&self, p: (f64, f64));
     fn send_paste(&self) -> anyhow::Result<()>;

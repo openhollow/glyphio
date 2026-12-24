@@ -723,6 +723,9 @@ pub fn open_scroll_overlay(
                 .position(screen.origin.0, screen.origin.1)
                 .inner_size(screen.size.0, screen.size.1)
                 .decorations(false)
+                // On Windows the shadow is a border around the page, which then no longer starts
+                // where the display does.
+                .shadow(false)
                 .transparent(true)
                 .always_on_top(true)
                 .skip_taskbar(true)

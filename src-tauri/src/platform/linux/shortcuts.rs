@@ -65,13 +65,12 @@ async fn run(
     answered: Box<dyn FnOnce(Result<Vec<String>, String>) + Send>,
     mut stopped: oneshot::Receiver<()>,
 ) {
-    // Desktops name the app in their dialog by its desktop entry. Older portals have no such
-    // call, and a copy that isn't installed has no entry; neither stops the shortcuts.
-    if let Ok(id) = "io.glyphio.app".parse() {
-        if let Err(e) = ashpd::register_host_app(id).await {
-            log::debug!("the portal did not take the app id: {e}");
-        }
+    // Plasma 5 has the portal but never assigns anything: it only opens System Settings, at every
+    // launch, on a page that doesn't list the app.
+    if std::env::var("KDE_SESSION_VERSION").is_ok_and(|v| v == "5") {
+        return answered(Err(NO_PORTAL.into()));
     }
+    super::portal::introduce().await;
     let portal = match GlobalShortcuts::new().await {
         Ok(p) => p,
         Err(e) => {

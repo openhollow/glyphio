@@ -236,13 +236,14 @@ def main():
         time.sleep(6)
         move(x + 50, y + 50)
         expect("visible screen, pointer on the second display", shot("visible"), (right - left, bottom - top), (x - left, y - top))
+        # Both ends of a drag are part of the region, hence the odd sizes.
         a, b = (x + 100, y + 80), (x + 700, y + 520)
-        expect("region on the second display", shot("snip", lambda: drag(a, b)), (600, 440), (-100, -80))
+        expect("region on the second display", shot("snip", lambda: drag(a, b)), (601, 441), (-100, -80))
         a, b = (-300, top + 100), (260, top + 500)
         move(50, 400)
         image = shot("snip", lambda: drag(a, b))
-        print(("ok: " if image.size == (560, 400) else "FAILED: ") + f"region across both displays is {image.size}")
-        if image.size != (560, 400):
+        print(("ok: " if image.size == (561, 401) else "FAILED: ") + f"region across both displays is {image.size}")
+        if image.size != (561, 401):
             faults.append("region across both displays")
         expect("picked window on the second display", shot("fullWindow", lambda: drag((x + 300, y + 300), (x + 300, y + 300))), (width, height), (0, 0))
 
