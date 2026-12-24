@@ -387,7 +387,9 @@ pub struct Folders {
 }
 
 pub fn folders() -> Folders {
-    let exe = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok());
+    // `dunce`: on Windows the usual call answers `\\?\C:\…`, which the engine's file patterns
+    // can't take apart.
+    let exe = std::env::current_exe().ok().and_then(|e| dunce::canonicalize(e).ok());
     let exe_dir = exe.as_deref().and_then(Path::parent).map(Path::to_path_buf);
     #[cfg(target_os = "macos")]
     {

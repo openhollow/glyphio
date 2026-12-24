@@ -36,6 +36,7 @@ tokio = { version = "1", features = ["time", "net", "io-util", "sync", "signal"]
 thiserror = "1"
 log = "0.4"
 dirs = "5"
+dunce = "1"
 base64 = "0.22"
 url = "2"
 percent-encoding = "2"
