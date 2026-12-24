@@ -19,6 +19,7 @@
 //! interactive window picker for free; Windows has nothing like it).
 
 pub mod banner;
+pub mod browsers;
 pub mod delivery;
 pub mod diag;
 pub mod lifecycle;
@@ -214,13 +215,28 @@ impl From<crate::settings::CaptureDelivery> for Delivery {
 /// here, once, so a capture that takes a while can't change its mind halfway through.
 pub fn trigger(app: &AppHandle, mode: &str, delivery: Option<Delivery>) -> anyhow::Result<()> {
     let mode = CaptureMode::try_from(mode).map_err(anyhow::Error::msg)?;
-    trigger_mode(app, mode, delivery)
+    trigger_mode(app, mode, delivery, false)
+}
+
+/// The front window with everything in it, for the browser extension's Full window: asked for by
+/// name there, so the setting that trims a browser window to its page does not apply.
+pub(crate) fn trigger_whole_window(app: &AppHandle, delivery: Option<Delivery>) -> anyhow::Result<()> {
+    trigger_mode(app, CaptureMode::FrontWindow, delivery, true)
+}
+
+/// Begin a capture whose pixels come from elsewhere (the browser extension). The caller ends it
+/// with [`finish`] or `tray::capture_failed`.
+pub(crate) fn begin_delivered(app: &AppHandle, mode: CaptureMode) -> anyhow::Result<lifecycle::CaptureToken> {
+    let activity = crate::tray::capture_started(app, mode)?;
+    trace::begin(mode);
+    Ok(activity)
 }
 
 fn trigger_mode(
     app: &AppHandle,
     mode: CaptureMode,
     delivery: Option<Delivery>,
+    whole_window: bool,
 ) -> anyhow::Result<()> {
     // This is deliberately before any picker, browser-tree lookup, or pixel work: a global
     // shortcut must visibly acknowledge that it fired before capture can become slow.
@@ -234,6 +250,7 @@ fn trigger_mode(
         mode,
         delivery,
         activity,
+        whole_window,
     };
     worker(app).submit(request).map_err(|e| {
         let e = anyhow::Error::from(e);
@@ -248,6 +265,8 @@ pub struct CaptureRequest {
     mode: CaptureMode,
     delivery: Delivery,
     activity: lifecycle::CaptureToken,
+    /// Keep a browser's tabs and toolbar whatever the setting says.
+    whole_window: bool,
 }
 
 /// The capture worker, started on first use. It holds an `AppHandle` for the rest of the run.
@@ -266,13 +285,14 @@ fn run_request(app: &AppHandle, request: CaptureRequest) {
         mode,
         delivery,
         activity,
+        whole_window,
     } = request;
     let context = match mode {
         CaptureMode::Scrolling => "scrolling capture selection".to_string(),
         CaptureMode::PageOnly | CaptureMode::ScrollingPage => "page capture".to_string(),
         _ => format!("capture ({})", mode.as_str()),
     };
-    if let Err(e) = capture_request(app, mode, delivery, activity) {
+    if let Err(e) = capture_request(app, mode, delivery, activity, whole_window) {
         report_failure_for(app, activity, &context, &e);
     }
 }
@@ -282,6 +302,7 @@ fn capture_request(
     mode: CaptureMode,
     delivery: Delivery,
     activity: lifecycle::CaptureToken,
+    whole_window: bool,
 ) -> anyhow::Result<()> {
     if mode == CaptureMode::Scrolling {
         // The region is dragged first; the overlay carries the decision back with the rect.
@@ -290,10 +311,24 @@ fn capture_request(
             crate::windows::open_scroll_overlay(&app2, delivery)
         });
     }
-    let shot = if matches!(mode, CaptureMode::PageOnly | CaptureMode::ScrollingPage) {
+    let from_extension = match mode {
+        CaptureMode::ScrollingPage => ask_extension(app, "full")?,
+        _ => None,
+    };
+    let shot = if let Some(shot) = from_extension {
+        shot
+    } else if matches!(mode, CaptureMode::PageOnly | CaptureMode::ScrollingPage) {
         // Both walk the AX tree (possible Chromium opt-in retry) and, for scrollingPage,
         // scroll + settle per frame. That is exactly why this runs on the worker.
-        match page_target(mode, wants_browser_details(app))? {
+        let target = match page_target(mode, wants_browser_details(app)) {
+            // The page could not be measured from outside; the browser itself can show it.
+            Err(e) if mode == CaptureMode::PageOnly => match ask_extension(app, "visible")? {
+                Some(shot) => PageTarget::Done(shot),
+                None => return Err(e),
+            },
+            other => other?,
+        };
+        match target {
             PageTarget::Scroll {
                 rect,
                 title,
@@ -310,7 +345,8 @@ fn capture_request(
             PageTarget::Done(shot) => shot,
         }
     } else {
-        acquire(mode, wants_browser_details(app))?
+        let page_only = !whole_window && app.state::<AppState>().settings.lock().unwrap().browser_page_only;
+        acquire(app, mode, wants_browser_details(app), page_only)?
     };
     trace::mark(trace::Stage::Acquire);
     finish(app, shot, mode, delivery, activity)
@@ -441,6 +477,28 @@ fn page_target(mode: CaptureMode, with_browser_details: bool) -> anyhow::Result<
     })
 }
 
+/// Ask the extension of the browser in front for its page. `None` when that browser has no
+/// extension connected or it could not start, so Glyphio's own capture goes ahead.
+fn ask_extension(app: &AppHandle, what: &str) -> anyhow::Result<Option<Shot>> {
+    let state = app.state::<AppState>();
+    if state.extension.live() == 0 {
+        return Ok(None);
+    }
+    let Ok(win) = platform::current().windows.frontmost_window() else { return Ok(None) };
+    let session = if what == "full" { Some(ScrollingSession::begin(app)?) } else { None };
+    let page = state.extension.ask(win.pid, what, || session.is_some() && scroll::stopping());
+    drop(session);
+    let Some(page) = page.transpose()? else { return Ok(None) };
+    note_scroll_end(app, page.reason);
+    let mut shot = page.shot;
+    shot.title = win.title;
+    if wants_browser_details(app) {
+        // The browser window also knows the profile, which the page does not.
+        shot.browser.profile = platform::current().inspector.browser_meta(win.pid, &win.app_name).profile;
+    }
+    Ok(Some(shot))
+}
+
 /// One scrolling capture at a time. Two would fight over the pointer, and the second one's
 /// start would clear the first one's stop flag — so a second hotkey press says so instead.
 static SCROLLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -452,27 +510,9 @@ pub(crate) async fn run_scrolling(
     rect: (f64, f64, f64, f64),
     page: Option<(i32, String)>,
 ) -> anyhow::Result<scroll::Outcome> {
-    use std::sync::atomic::Ordering;
     // Both checks happen before the capture starts.
     scroll::require_accessibility()?;
-    if SCROLLING.swap(true, Ordering::SeqCst) {
-        return Err(AlreadyScrolling.into());
-    }
-    // From here, the running flag and borrowed Escape are restored by this guard on every exit,
-    // including a panic. Leaking the Escape registration would swallow it in every application.
-    let _session = ScrollingSession(app.clone());
-
-    // A capture must not bring Glyphio forward, and the activation policy is half of that: the
-    // region-drag path closes its selection overlay just before this, which re-derives the
-    // policy and promotes us back to a regular app a beat before the first frame. Held for the
-    // length of the capture so both scrolling paths agree, and given back by the guard.
-    crate::windows::hold_agent_policy(app);
-
-    // Before Escape is armed, not inside the capture: a press landing between arming and the
-    // clear would be wiped by it, and the capture would run on as though the key had missed.
-    scroll::clear_stop();
-
-    crate::shortcuts::arm_stop_key(app);
+    let _session = ScrollingSession::begin(app)?;
 
     let beat = app.clone();
     let shown = app.clone();
@@ -518,7 +558,32 @@ impl std::fmt::Display for AlreadyScrolling {
 impl std::error::Error for AlreadyScrolling {}
 
 /// Everything a running scrolling capture has to give back, released by dropping it.
-struct ScrollingSession(AppHandle);
+pub(crate) struct ScrollingSession(AppHandle);
+
+impl ScrollingSession {
+    pub(crate) fn begin(app: &AppHandle) -> anyhow::Result<Self> {
+        if SCROLLING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err(AlreadyScrolling.into());
+        }
+        // From here, the running flag and borrowed Escape are restored by this guard on every
+        // exit, including a panic. Leaking the Escape registration would swallow it in every
+        // application.
+        let session = Self(app.clone());
+
+        // A capture must not bring Glyphio forward, and the activation policy is half of that:
+        // the region-drag path closes its selection overlay just before this, which re-derives
+        // the policy and promotes us back to a regular app a beat before the first frame. Held
+        // for the length of the capture so both scrolling paths agree, and given back by the guard.
+        crate::windows::hold_agent_policy(app);
+
+        // Before Escape is armed, not inside the capture: a press landing between arming and the
+        // clear would be wiped by it, and the capture would run on as though the key had missed.
+        scroll::clear_stop();
+
+        crate::shortcuts::arm_stop_key(app);
+        Ok(session)
+    }
+}
 
 impl Drop for ScrollingSession {
     fn drop(&mut self) {
@@ -868,13 +933,43 @@ pub fn encode_png(shot: &Shot) -> anyhow::Result<Vec<u8>> {
     Ok(out.into_inner())
 }
 
-/// Pixels for the four single-shot modes, through the platform.
-fn acquire(mode: CaptureMode, with_browser_details: bool) -> anyhow::Result<Shot> {
+/// Pixels for the four single-shot modes, through the platform. With `page_only`, a window
+/// capture of a browser is its page alone; if the page can't be found the whole window is kept
+/// and the menu bar says so.
+fn acquire(app: &AppHandle, mode: CaptureMode, with_browser_details: bool, page_only: bool) -> anyhow::Result<Shot> {
     let p = platform::current();
+    let whole = |why: &str| {
+        log::info!("browser window captured whole: {why}");
+        crate::tray::capture_result_note(app, "The page could not be found, so the whole window was captured".into());
+    };
     match mode {
-        CaptureMode::FullWindow => p.picker.pick(PickKind::Window),
+        CaptureMode::FullWindow => {
+            let shot = p.picker.pick(PickKind::Window)?;
+            let picked = if page_only { p.windows.window_under_cursor() } else { None };
+            let Some(win) = picked.filter(|w| browsers::is_browser(&w.app_name)) else { return Ok(shot) };
+            let frame = (win.x, win.y, win.w, win.h);
+            let page = p
+                .inspector
+                .page_geometry(win.pid, Some(frame), PAGE_TREE_BUDGET)
+                .and_then(|g| g.web_visible)
+                .and_then(|page| browsers::crop_to_page(&shot, frame, page));
+            Ok(page.unwrap_or_else(|| {
+                whole("no page in the picked window");
+                shot
+            }))
+        }
         CaptureMode::Snip => p.picker.pick(PickKind::Region),
-        CaptureMode::FrontWindow => p.capturer.front_window(with_browser_details),
+        CaptureMode::FrontWindow => {
+            let front = if page_only { p.windows.frontmost_window().ok() } else { None };
+            if front.is_some_and(|w| browsers::is_browser(&w.app_name)) {
+                match page_target(CaptureMode::PageOnly, with_browser_details) {
+                    Ok(PageTarget::Done(shot)) => return Ok(shot),
+                    Ok(PageTarget::Scroll { .. }) => {}
+                    Err(e) => whole(&format!("{e:#}")),
+                }
+            }
+            p.capturer.front_window(with_browser_details)
+        }
         _ => p.capturer.visible(), // Visible
     }
 }

@@ -15,14 +15,26 @@ export class AppLink {
   onRequest = () => {};
   onStop = () => {};
 
-  /** Connect if needed. Resolves with the app's greeting, or rejects saying why not. */
-  connect() {
+  /**
+   * Connect if needed. Resolves with the app's greeting, or rejects saying why not. An app that
+   * isn't running is started only when `start` says so: someone who quit it meant to.
+   */
+  async connect({ start = false } = {}) {
+    try {
+      return await this.#open(start);
+    } catch (e) {
+      if (!start || !e.absent) throw e;
+      return this.#open(true); // an earlier, idle attempt had not asked for a start
+    }
+  }
+
+  #open(start) {
     this.#ready ??= new Promise((resolve, reject) => {
       const port = api.runtime.connectNative(APP);
       this.#port = port;
-      const gone = (why) => {
+      const gone = (why, absent = false) => {
         clearTimeout(timer);
-        const error = new Error(why);
+        const error = Object.assign(new Error(why), { absent });
         reject(error);
         if (this.#port !== port) return;
         this.#port = null;
@@ -38,7 +50,8 @@ export class AppLink {
         if (m.type === 'ready') {
           clearTimeout(timer);
           resolve(m);
-        } else if (m.type === 'request') this.onRequest(m);
+        } else if (m.type === 'absent') gone('Glyphio isn’t running.', true);
+        else if (m.type === 'request') this.onRequest(m);
         else if (m.type === 'stop') this.onStop(m);
         else if (m.type === 'done' || m.type === 'error') {
           const w = this.#waiting.get(m.id);
@@ -50,7 +63,7 @@ export class AppLink {
       port.onDisconnect.addListener((p) => {
         gone(p?.error?.message ?? api.runtime.lastError?.message ?? 'Glyphio closed the connection.');
       });
-      port.postMessage({ type: 'hello', version: api.runtime.getManifest().version });
+      port.postMessage({ type: 'hello', version: api.runtime.getManifest().version, start });
     });
     return this.#ready;
   }

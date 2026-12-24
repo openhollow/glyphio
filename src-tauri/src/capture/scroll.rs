@@ -58,7 +58,7 @@ pub fn request_stop() {
     STOP.store(true, Ordering::SeqCst);
 }
 
-fn stopping() -> bool {
+pub(crate) fn stopping() -> bool {
     STOP.load(Ordering::SeqCst)
 }
 

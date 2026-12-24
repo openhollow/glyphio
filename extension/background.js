@@ -19,6 +19,20 @@ async function activeTab() {
   return tab;
 }
 
+/**
+ * The app asked about the window in front. When that is one extensions are kept out of (a private
+ * window), the browser would offer another window's tab instead: refuse, never guess. The moment
+ * of grace is for Glyphio's own search window giving the focus back.
+ */
+async function browserInFront() {
+  for (let i = 0; ; i++) {
+    const w = await api.windows.getLastFocused();
+    if (w.focused && w.type === 'normal') return;
+    if (i >= 8) throw new Error('The window in front is not one this extension can see.');
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
 /** Take one capture and deliver it. `asked` is the app's id when the app requested it. */
 async function run(mode, { silent = null, asked = null, tab = null } = {}) {
   if (busy) throw new Error('A capture is already running.');
@@ -28,9 +42,10 @@ async function run(mode, { silent = null, asked = null, tab = null } = {}) {
   let begun = false;
   badge('…');
   try {
+    if (asked) await browserInFront();
     tab ??= await activeTab();
     if (mode === 'window') {
-      await link.connect();
+      await link.connect({ start: true });
       const done = link.answer(id);
       link.send({ type: 'window', id, silent });
       await done;
@@ -41,7 +56,7 @@ async function run(mode, { silent = null, asked = null, tab = null } = {}) {
 
     let app = null;
     try {
-      app = await link.connect();
+      app = await link.connect({ start: !asked });
     } catch (e) {
       if (asked) throw e;
       console.info('Glyphio app not available:', e.message);
@@ -115,7 +130,10 @@ async function attempt(mode, options) {
 }
 
 /** Stay connected so the app's own shortcuts can use this extension, if that was allowed. */
+let lastTry = 0;
 async function stayConnected() {
+  if (link.connected || Date.now() - lastTry < 30_000) return;
+  lastTry = Date.now();
   if (!(await api.permissions.contains(EVERYWHERE))) return;
   try {
     await link.connect();
@@ -148,7 +166,7 @@ api.runtime.onMessage.addListener((message, sender, reply) => {
     if (!busy) badge('');
     link.connect().then(
       (app) => reply({ app: true, version: app.version }),
-      (e) => reply({ app: false, why: e.message }),
+      (e) => reply({ app: false, absent: Boolean(e.absent) }),
     );
     return true; // the reply comes later
   } else if (message.type === 'result') {

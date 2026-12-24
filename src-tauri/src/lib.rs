@@ -7,6 +7,7 @@ pub mod capture;
 mod clipboard;
 mod commands;
 mod engine;
+mod extension;
 mod history;
 mod install;
 mod ipc_bytes;
@@ -68,6 +69,8 @@ pub struct AppState {
     pub pending_payloads: Mutex<std::collections::HashMap<String, serde_json::Value>>,
     /// Form requests from the engine bridge awaiting user input.
     pub bridge: bridge::BridgeState,
+    /// Connected browser extensions. See `extension`.
+    pub extension: extension::ExtensionState,
     pub sync: sync::SyncState,
 }
 
@@ -97,6 +100,10 @@ fn login_item_at_launch(app: &tauri::AppHandle, want: bool, existing_install: bo
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Started by a browser for the extension: pass messages and nothing else.
+    if extension::relay::started_by_browser(std::env::args()) {
+        std::process::exit(extension::relay::run());
+    }
     launch::start();
     logging::init();
     log::info!(
@@ -153,6 +160,7 @@ pub fn run() {
         pending_payloads: Mutex::new(std::collections::HashMap::new()),
         palette_view: Mutex::new("clipboard".into()),
         bridge: bridge::BridgeState::default(),
+        extension: Default::default(),
         sync,
     };
 
@@ -249,6 +257,7 @@ pub fn run() {
             // The engine's callback socket must be listening before the daemon starts —
             // a popup/form trigger fired right after launch has to find it.
             bridge::start(app.handle());
+            extension::start(app.handle());
 
             // Launch the supervised expansion-engine daemon off the main thread: clearing a
             // stale daemon can wait briefly for its lock.
@@ -327,6 +336,10 @@ pub fn run() {
             commands::preview_import,
             commands::import_snippets,
             commands::get_settings,
+            extension::manifests::extension_status,
+            extension::manifests::extension_connect,
+            extension::manifests::extension_disconnect,
+            extension::manifests::extension_reveal,
             commands::save_settings,
             commands::save_capture,
             commands::update_capture,

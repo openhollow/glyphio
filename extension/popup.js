@@ -26,9 +26,12 @@ if (problem) {
 $('everywhere').checked = await api.permissions.contains(EVERYWHERE);
 
 const status = await api.runtime.sendMessage({ type: 'status' });
-document.querySelector('[data-mode="window"]').disabled = !status?.app;
-$('silent').disabled = !status?.app;
-$('everywhere').disabled = !status?.app;
+const known = status?.app || status?.absent;
+document.querySelector('[data-mode="window"]').disabled = !known;
+$('silent').disabled = !known;
+$('everywhere').disabled = !known;
 $('status').textContent = status?.app
   ? `Connected to Glyphio ${status.version}.`
-  : 'Glyphio isn’t connected, so captures open in a tab to save. To connect it, open Glyphio and choose Settings › Capture › Connect browsers.';
+  : status?.absent
+    ? 'Glyphio isn’t running. Taking a capture starts it.'
+    : 'Glyphio isn’t connected, so captures open in a tab to save. To connect it, open Glyphio and choose Settings › Capture › Connect browsers.';

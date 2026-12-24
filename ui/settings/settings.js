@@ -18,6 +18,7 @@ import {
 import { registrationNotice, statusFor } from './shortcut-status.mjs';
 import { checklistVisible, grantSurface, PERMISSION_KIND } from './permissions.mjs';
 import { formatDiagnostics, shortcutLine, testMessage } from './diagnostics.mjs';
+import { extensionSummary } from './extension-status.mjs';
 import { state, FORMATS, KINDS } from './model.mjs';
 import { el, setStatus, openModal, confirmDialog, promptDialog } from './dom.mjs';
 
@@ -49,6 +50,7 @@ const CAPTURE_SECTIONS = [
     ['enableFullWindowCapture', 'toggle', 'Full window (picker)'],
     ['enableFrontWindowCapture', 'toggle', 'Frontmost window (no picker — e.g. just the browser)'],
     ['enableScrollingCapture', 'toggle', 'Scrolling page / panel (stitch)'],
+    ['browserPageOnly', 'toggle', 'Browser windows: just the page, without tabs, address bar or bookmarks'],
   ]},
   { title: 'After a capture', hint: `The preview copies the capture and offers Edit and Discard
     for a few seconds. Silent copies it with nothing on screen — <kbd>⌘↩</kbd> in the palette
@@ -1253,7 +1255,7 @@ function renderSettings(main) {
     case 'clipboard': renderClipboardTab(form); break;
     case 'sync': renderSyncSection(form); break;
     case 'about': renderAboutTab(form); break;
-    default: renderSections(form, CAPTURE_SECTIONS);
+    default: renderSections(form, CAPTURE_SECTIONS, renderBrowserExtensionSection());
   }
 }
 
@@ -1271,6 +1273,40 @@ function renderGeneralTab(form) {
   tail.append(permissions, renderDiagnosticsSection());
   renderSections(form, GENERAL_SECTIONS, tail);
   renderPermissionGuidance();
+}
+
+/** The browser extension: which browsers may reach this app, and the folder to load it from. */
+function renderBrowserExtensionSection() {
+  const sec = el('section', { className: 'form-section' });
+  sec.innerHTML = `
+    <h3>Browser extension</h3>
+    <p class="adv-hint">Optional. Captures full pages exactly, from inside the browser, and adds
+    snip, visible area, full page and full window to its toolbar. Connect your browsers, then load
+    the extension folder: in Chrome, Edge, Brave and other Chromium browsers open the extensions
+    page, turn on Developer mode and drop the folder on it. In Firefox open
+    <code>about:debugging</code>, This Firefox, Load Temporary Add-on.</p>
+    <p class="adv-hint" data-extension-status role="status"></p>
+    <div class="sync-actions">
+      <button type="button" class="secondary" data-extension="extension_connect">Connect browsers</button>
+      <button type="button" class="secondary" data-extension="extension_reveal">Show extension folder</button>
+      <button type="button" class="secondary" data-extension="extension_disconnect" hidden>Disconnect</button>
+    </div>`;
+  const show = (status) => {
+    if (!status) return;
+    sec.querySelector('[data-extension-status]').textContent = extensionSummary(status);
+    sec.querySelector('[data-extension="extension_disconnect"]').hidden = !status.browsers.some((b) => b.connected);
+  };
+  invoke('extension_status').then(show).catch(() => {});
+  sec.addEventListener('click', async (event) => {
+    const command = event.target.closest('[data-extension]')?.dataset.extension;
+    if (!command) return;
+    try {
+      show(await invoke(command));
+    } catch (e) {
+      setStatus(String(e), 'err');
+    }
+  });
+  return sec;
 }
 
 /** Every shortcut's label as Settings shows it, for the diagnostics list. */

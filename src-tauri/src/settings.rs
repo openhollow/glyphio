@@ -17,6 +17,8 @@ pub struct Settings {
     pub enable_full_window_capture: bool,
     pub enable_front_window_capture: bool,
     pub enable_scrolling_capture: bool,
+    /// A window capture of a browser keeps only the page: no tabs, address bar or bookmarks.
+    pub browser_page_only: bool,
 
     // ---- edit tool toggles (Settings -> Capture modes pattern) ----
     pub enable_crop: bool,
@@ -164,6 +166,7 @@ impl Default for Settings {
             enable_full_window_capture: true,
             enable_front_window_capture: true,
             enable_scrolling_capture: true,
+            browser_page_only: true,
             enable_crop: true,
             enable_redact: true,
             enable_draw: true,

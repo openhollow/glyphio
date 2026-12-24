@@ -23,7 +23,7 @@ pub mod files;
 pub mod local_socket;
 pub mod reserved;
 pub mod types;
-pub use types::{BrowserMeta, FrontWindow, PageGeometry, Progress};
+pub use types::{BrowserFamily, BrowserFolder, BrowserMeta, FrontWindow, PageGeometry, Progress};
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -231,6 +231,15 @@ pub trait Installation: Send + Sync {
     fn copy_bundle(&self, from: &Path, to: &Path) -> anyhow::Result<()>;
     /// Launch a new instance of the app at `bundle`.
     fn open_bundle(&self, bundle: &Path) -> anyhow::Result<()>;
+    /// Start the app at `bundle` the way a login launch does: no window, focus left alone.
+    fn start_in_background(&self, _bundle: &Path) -> anyhow::Result<()> {
+        anyhow::bail!("Starting Glyphio from a browser is not supported on this system yet")
+    }
+    /// Every browser that can be told about a native-messaging app, whether or not it is
+    /// installed (`BrowserFolder::profile` exists when it is).
+    fn browser_folders(&self) -> Vec<BrowserFolder> {
+        Vec::new()
+    }
 }
 
 /// One implementation of each capability, built once.
