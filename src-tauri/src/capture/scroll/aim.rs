@@ -29,6 +29,8 @@ const TRIAL: i32 = 40;
 const PIXEL_POINTS: [(f64, f64); 5] = [(0.96, 0.5), (0.04, 0.5), (0.5, 0.5), (0.5, 0.2), (0.5, 0.85)];
 /// This much of the window moving is the page, whatever other points would do.
 const MOST: f64 = 0.85;
+/// Less than this much of the window changing after a scroll is not the page: a blinking cursor.
+const STILL: f64 = 0.05;
 /// A later point has to move this many times more to be preferred.
 const CLEARLY_MORE: f64 = 1.1;
 /// Movement (points) that counts as the page having scrolled, past rounding.
@@ -48,9 +50,7 @@ pub(super) fn find_scroller<D: ScrollDriver, C: LoopControl>(
     let centre = (rect.0 + rect.2 / 2.0, rect.1 + rect.3 / 2.0);
     driver.aim(centre);
     let measure = driver.progress(rect);
-    // At the start and the end at once: a page that fits its window, or a measure that only
-    // knows the window. Pixels tell which.
-    if measure.is_none_or(|p| p.at_end() && p.offset <= MOVED) {
+    if usable(measure).is_none() {
         log::info!("scrolling capture: no use in the measured position ({measure:?}); going by pixels");
         return find_by_pixels(driver, ctl, rect).map(|()| true);
     }
@@ -86,12 +86,24 @@ fn find_by_pixels<D: ScrollDriver, C: LoopControl>(driver: &mut D, ctl: &mut C, 
             break;
         }
         driver.aim(at(point));
-        let Some((before, _)) = settled_frame(driver, ctl, rect)? else { break };
-        dispatch_scroll(driver, -TRIAL)?;
-        let after = settled_frame(driver, ctl, rect);
-        dispatch_scroll(driver, TRIAL)?; // put back, also when stopped here
-        let Some((after, _)) = after? else { break };
-        let share = moved_share(&before, &after);
+        let mut share = 0.0;
+        // Down, or up when the page is at its end already.
+        for trial in [-TRIAL, TRIAL] {
+            let Some((before, _)) = settled_frame(driver, ctl, rect)? else { return Ok(()) };
+            dispatch_scroll(driver, trial)?;
+            let after = settled_frame(driver, ctl, rect)?;
+            share = after.as_ref().map_or(0.0, |(after, _)| moved_share(&before, after));
+            // What moved is put back. What didn't was at its end, and would move now.
+            if share > 0.0 || after.is_none() {
+                dispatch_scroll(driver, -trial)?;
+            }
+            if after.is_none() {
+                return Ok(());
+            }
+            if share > 0.0 {
+                break;
+            }
+        }
         if share > best.1 * CLEARLY_MORE {
             best = (point, share);
         }
@@ -128,18 +140,62 @@ fn moved_share(a: &RgbaImage, b: &RgbaImage) -> f64 {
     f64::from((x1.min(w) - x0) * (y1.min(h) - y0)) / f64::from(w * h)
 }
 
-/// Scroll to the top. Returns where the page was, to go back to afterwards; `None` when it was
-/// at the top already or nobody can tell.
+/// Where the page was before the capture took it to its top, in points from there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Start {
+    Measured(f64),
+    /// Added up from the scrolls it took, so right to within a screen.
+    Counted(f64),
+}
+
+/// A measured position that says something about the page, not only about its window: one at the
+/// start and the end at once may be either.
+fn usable(measure: Option<Progress>) -> Option<Progress> {
+    measure.filter(|p| !p.at_end() || p.offset > MOVED)
+}
+
+/// Scroll to the top. Returns where the page was, to go back to afterwards.
 pub(super) fn to_top<D: ScrollDriver, C: LoopControl>(
     driver: &mut D,
     ctl: &mut C,
     rect: Rect,
-) -> anyhow::Result<Option<f64>> {
-    let Some(start) = driver.progress(rect).filter(|p| p.offset > MOVED) else {
-        return Ok(None);
-    };
-    seek(driver, ctl, rect, 0.0, 1.0)?;
-    Ok(Some(start.offset))
+) -> anyhow::Result<Start> {
+    if let Some(start) = usable(driver.progress(rect)) {
+        seek(driver, ctl, rect, 0.0, 1.0)?;
+        return Ok(Start::Measured(start.offset));
+    }
+    // Two screens at a time until a scroll changes next to nothing.
+    let step = rect.3 * 2.0;
+    let mut moves = 0;
+    let mut here = settled_frame(driver, ctl, rect)?;
+    while let Some((before, _)) = here.take() {
+        if moves == SEEK_STEPS {
+            break;
+        }
+        dispatch_scroll(driver, step.round() as i32)?;
+        here = settled_frame(driver, ctl, rect)?;
+        if here.as_ref().is_none_or(|(after, _)| moved_share(&before, after) < STILL) {
+            break;
+        }
+        moves += 1;
+    }
+    // The last of them stopped somewhere along its way.
+    Ok(Start::Counted((f64::from(moves as u32) - 0.5).max(0.0) * step))
+}
+
+/// Put the page back where [`to_top`] found it, `at` being where the capture left it.
+pub(super) fn go_back<D: ScrollDriver, C: LoopControl>(
+    driver: &mut D,
+    ctl: &mut C,
+    rect: Rect,
+    start: Start,
+    at: Option<f64>,
+) -> anyhow::Result<()> {
+    match start {
+        Start::Measured(offset) => seek(driver, ctl, rect, offset, 1.0),
+        // After a failure nobody knows where the page is, so it is left there.
+        Start::Counted(offset) => at.map_or(Ok(()), |at| dispatch_scroll(driver, (at - offset).round() as i32)),
+    }
 }
 
 /// Scroll until the page is within a point of `target`, correcting from what each scroll
@@ -402,13 +458,15 @@ mod tests {
     #[test]
     fn without_a_measured_position_the_page_is_captured_whole_around_a_panel() {
         let panel = Some((200, 150, 800, 500));
-        for (panel, reports_window) in [(None, true), (panel, false)] {
+        for (panel, reports_window, start) in [(None, true, 0), (panel, false, PAGE_H - 779)] {
             let mut browser = Browser::new(panel, reports_window);
+            browser.offset = start;
             let job = Job { find_scroller: true, from_top: true, ..Job::new(WINDOW) };
             let out = capture_with_driver(job, &mut browser).unwrap();
             let case = format!("panel {}, reports its window {reports_window}", panel.is_some());
             assert_eq!(out.reason, StopReason::ReachedEnd, "{case}");
             assert_eq!(browser.panel_offset, 0, "{case}");
+            assert!((browser.offset - start).abs() <= WINDOW.3 as i64, "{case}: left at {}", browser.offset);
             assert_eq!((out.shot.width, out.shot.height), (1200 - BAR, PAGE_H as u32), "{case}");
             let got = image::load_from_memory(out.shot.png.as_ref().unwrap()).unwrap().to_rgba8();
             for (x, y, p) in got.enumerate_pixels() {
