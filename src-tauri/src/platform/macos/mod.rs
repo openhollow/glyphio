@@ -19,13 +19,16 @@ const KEY_AE_PROP_DATA: u32 = u32::from_be_bytes(*b"prdt");
 
 mod autostart;
 mod capture;
-mod page_script;
+mod dates;
 mod inspect;
 mod input;
 mod install;
+mod keyboard;
+mod page_script;
 mod pasteboard;
 mod permissions;
 mod process;
+mod session;
 mod shell;
 
 pub fn platform() -> Platform {
@@ -41,6 +44,8 @@ pub fn platform() -> Platform {
         process: Box::new(process::Os),
         shell: Box::new(Macos),
         install: Box::new(install::Os),
+        dates: Box::new(Macos),
+        keyboard: Box::new(Macos),
     }
 }
 
@@ -86,20 +91,26 @@ impl WindowQuery for Macos {
     fn display_bounds_containing_point(&self, x: f64, y: f64) -> Option<DisplayBounds> {
         capture::display_bounds_containing_point(x, y)
     }
+    fn window_under_cursor(&self) -> Option<FrontWindow> {
+        capture::window_under_cursor()
+    }
     fn foreground_app_name(&self) -> String {
         pasteboard::foreground_app()
+    }
+    fn session_locked(&self) -> bool {
+        session::locked()
     }
 }
 
 impl PageInspector for Macos {
-    fn page_geometry(&self, pid: i32, budget: Duration) -> Option<PageGeometry> {
-        inspect::page_geometry(pid, budget)
+    fn page_geometry(&self, pid: i32, window: Option<Rect>, budget: Duration) -> Option<PageGeometry> {
+        inspect::page_geometry(pid, window, budget)
     }
     fn browser_meta(&self, pid: i32, app_name: &str) -> BrowserMeta {
         inspect::browser_meta(pid, app_name)
     }
-    fn scroll_progress(&self, point: (f64, f64)) -> Option<Progress> {
-        inspect::scroll_progress(point)
+    fn scroll_progress(&self, point: (f64, f64), viewport: Option<Rect>) -> Option<Progress> {
+        inspect::scroll_progress(point, viewport)
     }
     fn release(&self) {
         inspect::restore_web_accessibility()
@@ -133,6 +144,28 @@ impl Pasteboard for Macos {
     }
     fn is_concealed(&self) -> bool {
         pasteboard::is_concealed()
+    }
+    fn write_png(&self, png: &[u8]) -> anyhow::Result<()> {
+        pasteboard::write_png(png)
+    }
+}
+
+impl super::LocaleDates for Macos {
+    fn format(
+        &self,
+        millis: i64,
+        date: super::DateStyle,
+        time: super::DateStyle,
+        locale: Option<&str>,
+        zone: Option<&str>,
+    ) -> Option<String> {
+        dates::format(millis, date, time, locale, zone)
+    }
+}
+
+impl super::KeyboardLayout for Macos {
+    fn key_labels(&self) -> Option<Vec<(String, String)>> {
+        keyboard::key_labels()
     }
 }
 

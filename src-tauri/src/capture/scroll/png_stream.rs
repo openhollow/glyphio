@@ -17,7 +17,7 @@ const IDAT_CHUNK: usize = 1 << 20;
 const BPP: usize = 4;
 
 /// RGBA8 rows in, a PNG file out.
-pub(super) struct PngStream {
+pub(crate) struct PngStream {
     width: u32,
     height: u32,
     stride: usize,
@@ -46,7 +46,6 @@ impl PngStream {
         self.width
     }
 
-    #[cfg(test)]
     pub fn height(&self) -> u32 {
         self.height
     }

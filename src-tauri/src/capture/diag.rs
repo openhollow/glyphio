@@ -48,7 +48,7 @@ pub fn page_probe(capture: bool) {
     println!("browser meta: {:?} [{:?}]", platform::current().inspector.browser_meta(win.pid, &win.app_name), t.elapsed());
 
     let t = Instant::now();
-    match platform::current().inspector.page_geometry(win.pid, super::PAGE_TREE_BUDGET) {
+    match platform::current().inspector.page_geometry(win.pid, None, super::PAGE_TREE_BUDGET) {
         Some(g) => {
             let (wx, wy, ww, wh) = g.window;
             println!("ax window frame: ({wx}, {wy}) {ww}x{wh} [{:?}]", t.elapsed());
@@ -107,7 +107,7 @@ fn probe_captures(x: f64, y: f64, w: f64, h: f64) {
             }
         }
         // The progress oracle (SCROLL-01): record per browser whether it answers and advances.
-        match platform::current().inspector.scroll_progress((x + w / 2.0, y + h / 2.0)) {
+        match platform::current().inspector.scroll_progress((x + w / 2.0, y + h / 2.0), Some((x, y, w, h))) {
             Some(p) => println!(
                 "frame {i}: progress offset={:.0} extent={:.0} viewport={:.0} end={}",
                 p.offset, p.extent, p.viewport, p.at_end()

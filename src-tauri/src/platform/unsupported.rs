@@ -8,7 +8,7 @@ use std::time::Duration;
 use image::RgbaImage;
 
 use super::{
-    AppShell, Autostart, BrowserMeta, DisplayBounds, FrontWindow, InputInjector, Installation, PageGeometry,
+    AppShell, Autostart, BrowserMeta, DateStyle, DisplayBounds, KeyboardLayout, LocaleDates, FrontWindow, InputInjector, Installation, PageGeometry,
     PageInspector, Pasteboard, PermissionKind, Permissions, PickKind, Platform, ProcessControl, Progress,
     RegionPicker, ScreenCapturer, WindowQuery,
 };
@@ -33,6 +33,8 @@ pub fn platform() -> Platform {
         process: Box::new(Unsupported),
         shell: Box::new(Unsupported),
         install: Box::new(Unsupported),
+        dates: Box::new(Unsupported),
+        keyboard: Box::new(Unsupported),
     }
 }
 
@@ -75,16 +77,19 @@ impl WindowQuery for Unsupported {
     fn foreground_app_name(&self) -> String {
         String::new()
     }
+    fn session_locked(&self) -> bool {
+        false
+    }
 }
 
 impl PageInspector for Unsupported {
-    fn page_geometry(&self, _: i32, _: Duration) -> Option<PageGeometry> {
+    fn page_geometry(&self, _: i32, _: Option<super::Rect>, _: Duration) -> Option<PageGeometry> {
         None
     }
     fn browser_meta(&self, _: i32, _: &str) -> BrowserMeta {
         BrowserMeta::default()
     }
-    fn scroll_progress(&self, _: (f64, f64)) -> Option<Progress> {
+    fn scroll_progress(&self, _: (f64, f64), _: Option<super::Rect>) -> Option<Progress> {
         None
     }
     fn release(&self) {}
@@ -112,6 +117,21 @@ impl Pasteboard for Unsupported {
     }
     fn is_concealed(&self) -> bool {
         false
+    }
+    fn write_png(&self, _: &[u8]) -> anyhow::Result<()> {
+        Err(unsupported("Copying an image"))
+    }
+}
+
+impl LocaleDates for Unsupported {
+    fn format(&self, _: i64, _: DateStyle, _: DateStyle, _: Option<&str>, _: Option<&str>) -> Option<String> {
+        None
+    }
+}
+
+impl KeyboardLayout for Unsupported {
+    fn key_labels(&self) -> Option<Vec<(String, String)>> {
+        None
     }
 }
 
@@ -220,7 +240,7 @@ mod tests {
         assert!(p.picker.pick(PickKind::Region).is_err());
         assert!(p.capturer.rect_session((0.0, 0.0, 1.0, 1.0)).unwrap().frame().is_err());
         assert!(p.windows.frontmost_window().is_err());
-        assert!(p.inspector.scroll_progress((0.0, 0.0)).is_none());
+        assert!(p.inspector.scroll_progress((0.0, 0.0), None).is_none());
         assert!(p.input.send_paste().is_err() && !p.input.can_send_paste());
         assert!(!p.permissions.accessibility_trusted());
         assert!(matches!(p.autostart.set_enabled(true), Outcome::Failed(_)));

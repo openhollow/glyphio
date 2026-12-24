@@ -436,6 +436,27 @@ fn pick_listed_window(onscreen: &[ListedWindow], front_pid: Option<i32>) -> Opti
         .or_else(|| theirs.iter().copied().max_by(|a, b| (a.w * a.h).total_cmp(&(b.w * b.h))))
 }
 
+/// The front-most window under the pointer: the one just clicked in the system's window picker,
+/// which hands back a picture and not a word about whose it is.
+pub(crate) fn window_under_cursor() -> Option<FrontWindow> {
+    let (px, py) = super::input::cursor_position()?;
+    let w = on_screen_windows()
+        .into_iter()
+        .find(|w| px >= w.x && px < w.x + w.w && py >= w.y && py < w.y + w.h)?;
+    Some(FrontWindow { x: w.x, y: w.y, w: w.w, h: w.h, title: w.title, pid: w.pid, app_name: w.owner })
+}
+
+/// The toolbar strips `pid` floats over the top of its window at `frame`. In full screen the
+/// tabs and address bar are a window of their own, in front of the page's.
+pub(crate) fn toolbar_strips(pid: i32, frame: (f64, f64, f64, f64)) -> Vec<(f64, f64, f64, f64)> {
+    const TOP: f64 = 60.0;
+    listed_windows(|w, h| w >= 200.0 && h >= 20.0)
+        .into_iter()
+        .filter(|w| w.pid == pid && w.is_strip() && (w.y - frame.1).abs() <= TOP)
+        .map(|w| (w.x, w.y, w.w, w.h))
+        .collect()
+}
+
 /// A visible, normal-sized window belonging to someone other than us.
 struct ListedWindow {
     pid: i32,
@@ -489,7 +510,14 @@ pub(crate) fn frontmost_app() -> Option<(i32, String)> {
 /// Every normal, non-Glyphio window currently on screen, front to back. "On screen" is the
 /// point: windows on other Spaces are absent, which is what makes this the check that a
 /// window is really in front of the user rather than merely focused.
+///
+/// Panels, popovers and slivers are left out: Safari's toolbar strip is its own full-width ~80pt
+/// window on modern macOS and must not win here.
 fn on_screen_windows() -> Vec<ListedWindow> {
+    listed_windows(|w, h| w >= 200.0 && h >= 150.0)
+}
+
+fn listed_windows(big_enough: impl Fn(f64, f64) -> bool) -> Vec<ListedWindow> {
     use core_foundation::base::{CFType, TCFType};
     use core_foundation::dictionary::CFDictionary;
     use core_foundation::number::CFNumber;
@@ -545,9 +573,7 @@ fn on_screen_windows() -> Vec<ListedWindow> {
             get_num(&bounds, "Width").unwrap_or(0.0),
             get_num(&bounds, "Height").unwrap_or(0.0),
         );
-        if w < 200.0 || h < 150.0 {
-            // Panels, popovers, and chrome slivers — e.g. Safari's toolbar strip is its
-            // own full-width ~80pt CGWindow on modern macOS and must not win here.
+        if !big_enough(w, h) {
             continue;
         }
         let title = dict

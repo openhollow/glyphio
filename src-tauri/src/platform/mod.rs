@@ -95,17 +95,28 @@ pub trait WindowQuery: Send + Sync {
     fn focused_window_display(&self) -> Option<DisplayBounds>;
     fn display_bounds_under_cursor(&self) -> DisplayBounds;
     fn display_bounds_containing_point(&self, x: f64, y: f64) -> Option<DisplayBounds>;
+    /// The front-most window under the pointer, not owned by Glyphio.
+    fn window_under_cursor(&self) -> Option<FrontWindow> {
+        None
+    }
     /// Name of the application that currently has focus (empty if unknown).
     fn foreground_app_name(&self) -> String;
+    /// Whether the user's session is locked or switched away (fast user switching), so
+    /// nothing is being copied and watchers can rest.
+    fn session_locked(&self) -> bool;
 }
 
 pub trait PageInspector: Send + Sync {
-    fn page_geometry(&self, pid: i32, budget: Duration) -> Option<PageGeometry>;
+    /// Where the page shows in one of `pid`'s windows: the one framed at `window`, or the
+    /// focused one.
+    fn page_geometry(&self, pid: i32, window: Option<Rect>, budget: Duration) -> Option<PageGeometry>;
     fn browser_meta(&self, pid: i32, app_name: &str) -> BrowserMeta;
     /// Scroll position of the container under `point` (global points): the page's web area
     /// when there is one, else the nearest native scroll area. Keeps the browser's tree warm.
     /// `None` when the platform cannot tell; callers then fall back to comparing pixels.
-    fn scroll_progress(&self, point: (f64, f64)) -> Option<Progress>;
+    /// `viewport` is where the page shows, when the caller knows: the page's own frame runs on
+    /// under the browser's toolbar once it is scrolled.
+    fn scroll_progress(&self, point: (f64, f64), viewport: Option<Rect>) -> Option<Progress>;
     /// Undo any accessibility opt-in still outstanding on a browser.
     fn release(&self);
     /// A way to run script in the page of `pid`'s front tab, when it is a browser that takes
@@ -133,6 +144,35 @@ pub trait InputInjector: Send + Sync {
 pub trait Pasteboard: Send + Sync {
     fn change_counter(&self) -> i64;
     fn is_concealed(&self) -> bool;
+    /// Replace the clipboard with an image: the PNG itself plus a format older apps paste
+    /// (TIFF on macOS).
+    fn write_png(&self, png: &[u8]) -> anyhow::Result<()>;
+}
+
+/// What the keys say on the user's keyboard. Global shortcuts are registered by physical key
+/// (W3C `code` names such as `KeyQ`), so on AZERTY the key that fires `KeyQ` is labelled A.
+pub trait KeyboardLayout: Send + Sync {
+    /// For each character key, its `code` name and what the active layout types with no
+    /// modifiers (`("KeyQ", "a")` on AZERTY). `None` when the platform cannot tell; labels then
+    /// fall back to the US names. On macOS this must be called on the main thread.
+    fn key_labels(&self) -> Option<Vec<(String, String)>>;
+}
+
+/// Length of a date or time in [`LocaleDates::format`], as the OS's own formatters name them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DateStyle {
+    Short,
+    Medium,
+    Long,
+}
+
+/// The OS's own date formatting, so a banner timestamp reads the way the user's Mac writes
+/// dates.
+pub trait LocaleDates: Send + Sync {
+    /// `millis` since the epoch, formatted with the given date and time lengths in `locale`
+    /// (or the user's) and `zone` (an IANA name, or the user's). `None` when the platform
+    /// cannot format dates; callers then use a fixed pattern.
+    fn format(&self, millis: i64, date: DateStyle, time: DateStyle, locale: Option<&str>, zone: Option<&str>) -> Option<String>;
 }
 
 pub trait Permissions: Send + Sync {
@@ -206,6 +246,8 @@ pub struct Platform {
     pub process: Box<dyn ProcessControl>,
     pub shell: Box<dyn AppShell>,
     pub install: Box<dyn Installation>,
+    pub dates: Box<dyn LocaleDates>,
+    pub keyboard: Box<dyn KeyboardLayout>,
 }
 
 static CURRENT: OnceLock<Platform> = OnceLock::new();
