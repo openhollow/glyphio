@@ -57,7 +57,8 @@
       addEventListener('keydown', (e) => { if (e.key === 'Escape') invoke('scroll_capture_cancel'); });
       // Losing focus or being hidden means nobody is selecting any more; without this the
       // capture waits on an overlay that can no longer be completed.
-      addEventListener('blur', () => { if (!dragging) invoke('scroll_capture_cancel'); });
+      // Every display has an overlay, and moving to another one blurs this one: the app decides.
+      addEventListener('blur', () => { if (!dragging) invoke('scroll_overlay_blurred'); });
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') invoke('scroll_capture_cancel');
       });

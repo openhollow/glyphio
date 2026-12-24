@@ -300,7 +300,7 @@ fn capture_request(
                 browser,
                 page,
             } => {
-                let outcome = tauri::async_runtime::block_on(run_scrolling(app, rect, page))?;
+                let outcome = tauri::async_runtime::block_on(run_scrolling(app, rect, page, ScrollTarget::Page))?;
                 note_scroll_end(app, outcome.reason);
                 let mut shot = outcome.shot;
                 shot.title = title;
@@ -445,12 +445,22 @@ fn page_target(mode: CaptureMode, with_browser_details: bool) -> anyhow::Result<
 /// start would clear the first one's stop flag — so a second hotkey press says so instead.
 static SCROLLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// What a scrolling capture was pointed at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScrollTarget {
+    /// The frontmost window or page, found by Glyphio.
+    Page,
+    /// A region the user dragged.
+    Region,
+}
+
 /// Run a scrolling capture. Escape is borrowed for its duration so it can finish early while
 /// retaining every frame already captured.
 pub(crate) async fn run_scrolling(
     app: &AppHandle,
     rect: (f64, f64, f64, f64),
     page: Option<(i32, String)>,
+    target: ScrollTarget,
 ) -> anyhow::Result<scroll::Outcome> {
     use std::sync::atomic::Ordering;
     // Both checks happen before the capture starts.
@@ -476,11 +486,19 @@ pub(crate) async fn run_scrolling(
 
     let beat = app.clone();
     let shown = app.clone();
-    let max_height_pt =
-        f64::from(app.state::<AppState>().settings.lock().unwrap().scroll_max_height_pt.max(1));
+    let whole_page = target == ScrollTarget::Page;
+    let (max_height_pt, find_scroller, from_top) = {
+        let state = app.state::<AppState>();
+        let s = state.settings.lock().unwrap();
+        (
+            f64::from(s.scroll_max_height_pt.max(1)),
+            whole_page && !s.legacy_scroll_target,
+            whole_page && s.scroll_from_top,
+        )
+    };
     let out = tauri::async_runtime::spawn_blocking(move || {
         scroll::capture(
-            scroll::Job { rect, max_height_pt, page },
+            scroll::Job { rect, max_height_pt, page, find_scroller, from_top },
             || crate::tray::capture_heartbeat(&beat),
             |text| crate::tray::capture_progress(&shown, text),
         )

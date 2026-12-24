@@ -49,6 +49,7 @@ const CAPTURE_SECTIONS = [
     ['enableFullWindowCapture', 'toggle', 'Full window (picker)'],
     ['enableFrontWindowCapture', 'toggle', 'Frontmost window (no picker — e.g. just the browser)'],
     ['enableScrollingCapture', 'toggle', 'Scrolling page / panel (stitch)'],
+    ['scrollFromTop', 'toggle', 'Start scrolling-page captures from the top of the page'],
   ]},
   { title: 'After a capture', hint: `The preview copies the capture and offers Edit and Discard
     for a few seconds. Silent copies it with nothing on screen — <kbd>${keys('⌘↩')}</kbd> in the palette

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": [
+      "deb",
+      "appimage"
+    ],
+    "externalBin": [
+      "binaries/glyphio-engine",
+      "binaries/glyphio-engine-wayland"
+    ],
+    "category": "Utility",
+    "shortDescription": "Text expansion, screen capture and clipboard history",
+    "linux": {
+      "deb": {
+        "recommends": [
+          "xdg-desktop-portal",
+          "tesseract-ocr",
+          "wl-clipboard",
+          "slop"
+        ]
+      }
+    }
+  }
+}

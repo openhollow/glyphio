@@ -595,11 +595,11 @@ fn requested_delivery(
 #[tauri::command]
 pub async fn scroll_capture_run(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     x: f64,
     y: f64,
     w: f64,
     h: f64,
-    silent: Option<bool>,
     delivery: Option<String>,
 ) -> CmdResult<()> {
     let activity = crate::tray::active_capture(&app)
@@ -610,9 +610,9 @@ pub async fn scroll_capture_run(
     // this command: an early `?` return would vanish into it and strand the capture. Every
     // failure from here reports itself.
     let origin = (|| -> Result<(f64, f64), String> {
-        let win = crate::windows::scroll_overlay(&app).ok_or("selection overlay is gone")?;
-        let pos = win.outer_position().map_err(err)?;
-        let scale = win.scale_factor().map_err(err)?;
+        // One overlay per display: the one that was dragged on is the one calling.
+        let pos = window.outer_position().map_err(err)?;
+        let scale = window.scale_factor().map_err(err)?;
         Ok((pos.x as f64 / scale + x, pos.y as f64 / scale + y))
     })();
     let (gx, gy) = match origin {
@@ -631,13 +631,13 @@ pub async fn scroll_capture_run(
     // Everything from here on has to report itself. The page that invoked this command is the
     // selection overlay, and it was closed four lines ago — a returned `Err` resolves into a
     // dead webview, so a capture that failed simply looked like a capture that never happened.
-    let outcome = match crate::capture::run_scrolling(&app, (gx, gy, w, h), None).await {
+    let outcome = match crate::capture::run_scrolling(&app, (gx, gy, w, h), None, crate::capture::ScrollTarget::Region).await {
         Ok(scrolled) => {
             crate::capture::note_scroll_end(&app, scrolled.reason);
             let shot = scrolled.shot;
             let delivery = crate::capture::Delivery::resolve_for(
                 &app,
-                requested_delivery(&app, silent, delivery.as_deref()),
+                requested_delivery(&app, None, delivery.as_deref()),
             );
             crate::capture::finish(
                 &app,
@@ -656,6 +656,16 @@ pub async fn scroll_capture_run(
         }
     }
     Ok(())
+}
+
+/// An overlay lost focus. Moving to another display's overlay does that too, so the selection is
+/// only over when none of them has it.
+#[tauri::command]
+pub async fn scroll_overlay_blurred(app: AppHandle) {
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    if !crate::windows::scroll_overlay_focused(&app) {
+        scroll_capture_cancel(app);
+    }
 }
 
 #[tauri::command]

@@ -388,6 +388,7 @@ pub fn run() {
             commands::keyboard_layout,
             commands::scroll_capture_run,
             commands::scroll_capture_cancel,
+            commands::scroll_overlay_blurred,
             commands::app_accessibility_status,
             commands::request_accessibility,
             commands::open_window,
@@ -473,7 +474,7 @@ pub fn run() {
             } => {
                 // The selection overlay going away by any route Glyphio did not ask for (focus
                 // lost, closed by the system) must not leave the capture waiting on it.
-                if windows::scroll_overlay_destroyed_unexpectedly(&label) {
+                if windows::scroll_overlay_destroyed_unexpectedly(app_handle, &label) {
                     tray::capture_selection_abandoned(app_handle);
                 }
                 // A capture taken with history off lives only as long as a window showing it.

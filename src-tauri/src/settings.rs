@@ -140,6 +140,11 @@ pub struct Settings {
     pub install_duplicates_warned: Vec<String>,
     /// Longest scrolling capture, in points of page height. Ends with a stated reason.
     pub scroll_max_height_pt: u32,
+    /// Whole-page scrolling captures begin at the top of the page and return afterwards.
+    pub scroll_from_top: bool,
+    /// Scroll at the centre of the window without looking for a point that moves the page, as
+    /// before 1.3. Kept for one release; no switch in Settings.
+    pub legacy_scroll_target: bool,
 }
 
 /// What appears after a capture. Stored as `"preview"` | `"editor"` | `"silent"`.
@@ -159,6 +164,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             scroll_max_height_pt: 30_000,
+            scroll_from_top: true,
+            legacy_scroll_target: false,
             enable_visible_capture: true,
             enable_snip_capture: true,
             enable_full_window_capture: true,

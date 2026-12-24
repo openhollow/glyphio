@@ -3,6 +3,9 @@
 # build-engine.sh — build the headless Glyphio engine (espanso fork) sidecar, place it where Tauri
 # expects it, and sign it with the stable dev identity so the macOS Accessibility grant survives.
 #
+# On Linux it builds two engines instead, because espanso chooses X11 or Wayland when it is
+# compiled: `glyphio-engine` and `glyphio-engine-wayland`. Nothing is signed there.
+#
 # Usage:  scripts/build-engine.sh                        # debug build (for `npm run dev`)
 #         scripts/build-engine.sh --release              # release build for this Mac
 #         scripts/build-engine.sh --release --universal  # Apple Silicon + Intel, for releases
@@ -29,6 +32,22 @@ build() { # [target triple]
   (cd "$REPO_ROOT/espanso" && \
     cargo build $CARGO_PROFILE_FLAG ${1:+--target "$1"} --no-default-features --features native-tls -p espanso)
 }
+
+if [[ "$(uname -s)" == "Linux" ]]; then
+  mkdir -p "$REPO_ROOT/src-tauri/binaries"
+  for session in x11 wayland; do
+    name="glyphio-engine" features="vendored-tls"
+    [[ "$session" == "wayland" ]] && name="glyphio-engine-wayland" features="vendored-tls,wayland"
+    log "Building engine ($PROFILE_DIR, $session)…"
+    (cd "$REPO_ROOT/espanso" && cargo build $CARGO_PROFILE_FLAG --no-default-features --features "$features" -p espanso)
+    install -m 755 "$REPO_ROOT/espanso/target/$PROFILE_DIR/espanso" "$REPO_ROOT/src-tauri/binaries/$name-$TRIPLE"
+    log "Copied → src-tauri/binaries/$name-$TRIPLE"
+    if [[ -d "$REPO_ROOT/src-tauri/target/$PROFILE_DIR" ]]; then
+      install -m 755 "$REPO_ROOT/espanso/target/$PROFILE_DIR/espanso" "$REPO_ROOT/src-tauri/target/$PROFILE_DIR/$name"
+    fi
+  done
+  exit 0
+fi
 
 # 1. Build the headless espanso fork (no modulo/wxWidgets — no full Xcode needed).
 if [[ "$UNIVERSAL" == "1" ]]; then

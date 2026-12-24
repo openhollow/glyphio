@@ -1,0 +1,75 @@
+# Builds the Linux packages. The macOS app is released from the maintainer's Mac (see ci.yml),
+# which cannot build these.
+#
+#   published release   → builds from its tag and attaches the packages to it
+#   pull request        → builds when packaging changes, to prove the packages still come out
+#   run by hand         → builds and keeps the packages as an artifact
+#
+# With the TAURI_SIGNING_PRIVATE_KEY secret (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD), the
+# AppImage is also added to the release's latest.json, so installed copies are offered it.
+name: Linux packages
+
+on:
+  release:
+    types: [published]
+  pull_request:
+    paths:
+      - scripts/release-linux.sh
+      - scripts/build-engine.sh
+      - src-tauri/tauri.linux.conf.json
+      - .github/workflows/linux-release.yml
+  workflow_dispatch:
+
+concurrency:
+  group: linux-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  packages:
+    name: Linux packages
+    # The oldest supported Ubuntu with WebKitGTK 4.1: what is built here runs on newer systems.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            espanso
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libx11-dev libxtst-dev libxkbcommon-dev libdbus-1-dev patchelf
+      - run: npm ci
+      - name: Build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+        run: bash scripts/release-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: dist/
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" dist/Glyphio_* --clobber
+          if [ -f dist/latest-linux.json ]; then
+            gh release download "$TAG" --pattern latest.json --dir manifest
+            jq --slurpfile linux dist/latest-linux.json '.platforms += $linux[0]' \
+              manifest/latest.json > manifest/merged.json
+            mv manifest/merged.json manifest/latest.json
+            gh release upload "$TAG" manifest/latest.json --clobber
+          fi

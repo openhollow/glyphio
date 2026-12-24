@@ -578,30 +578,58 @@ fn palette_position(app: &AppHandle) -> (f64, f64) {
     )
 }
 
-/// Label of the overlay that is currently the live selection surface. Each overlay gets its own
-/// label so the `Destroyed` event of a replaced one cannot be taken for the live one closing.
-static CURRENT_SCROLL_OVERLAY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// Labels of the overlays that are currently the live selection surface, one per display. Each
+/// gets its own label so the `Destroyed` event of a replaced one cannot be taken for a live one
+/// closing.
+static SCROLL_OVERLAYS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static SCROLL_OVERLAY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The live selection overlay, if any.
-pub fn scroll_overlay(app: &AppHandle) -> Option<tauri::WebviewWindow> {
-    let label = CURRENT_SCROLL_OVERLAY.lock().unwrap().clone()?;
-    app.get_webview_window(&label)
+/// Whether any live selection overlay has the keyboard.
+pub fn scroll_overlay_focused(app: &AppHandle) -> bool {
+    let labels = SCROLL_OVERLAYS.lock().unwrap().clone();
+    labels
+        .iter()
+        .filter_map(|l| app.get_webview_window(l))
+        .any(|w| w.is_focused().unwrap_or(false))
 }
 
-/// Called when a window is destroyed: true exactly once, when it was the live selection overlay
-/// and nothing in Glyphio asked for it to close (those paths clear the label first).
-pub fn scroll_overlay_destroyed_unexpectedly(label: &str) -> bool {
-    let mut current = CURRENT_SCROLL_OVERLAY.lock().unwrap();
-    if current.as_deref() == Some(label) {
-        *current = None;
-        return true;
+/// Called when a window is destroyed: true exactly once, when it was a live selection overlay
+/// and nothing in Glyphio asked for it to close (those paths clear the labels first). The
+/// other displays' overlays go with it.
+pub fn scroll_overlay_destroyed_unexpectedly(app: &AppHandle, label: &str) -> bool {
+    if !SCROLL_OVERLAYS.lock().unwrap().iter().any(|l| l == label) {
+        return false;
     }
-    false
+    close_scroll_overlay(app);
+    true
 }
 
-/// Open the transparent scrolling-capture selection overlay, sized to the display under the
-/// cursor. Label `scroll-overlay-<n>`; it closes itself via the run/cancel commands.
+/// Every display as (origin, size) in points, the one under the cursor first: its overlay takes
+/// the keyboard, so Escape works before anything is clicked.
+fn displays_from_cursor(app: &AppHandle) -> Vec<((f64, f64), (f64, f64))> {
+    let under_cursor = crate::capture::display_bounds_under_cursor();
+    let mut all: Vec<_> = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let scale = m.scale_factor();
+            let (p, s) = (m.position().to_logical::<f64>(scale), m.size().to_logical::<f64>(scale));
+            ((p.x, p.y), (s.width, s.height))
+        })
+        .collect();
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0;
+    match all.iter().position(|(origin, _)| near(*origin, under_cursor.0)) {
+        Some(i) => all.swap(0, i),
+        // The two sources disagree about the layout: the display being worked on is what counts.
+        None => all = vec![under_cursor],
+    }
+    all
+}
+
+/// Open the transparent scrolling-capture selection overlay on every display, so the region can
+/// be dragged on any of them. Labels `scroll-overlay-<n>`; they close together via the
+/// run/cancel commands.
 ///
 /// `delivery` rides along in the URL and comes back with the selected rect: the user chose
 /// how this capture should be delivered before they started dragging, and dragging a region
@@ -612,34 +640,46 @@ pub fn open_scroll_overlay(
 ) -> anyhow::Result<()> {
     close_scroll_overlay(app); // a stale one — restart fresh
     // Born where the user is, not where Settings is — see `summoned`.
-    summoned(app, || {
-        let (origin, size) = crate::capture::display_bounds_under_cursor();
-        let url = format!("scroll-overlay/index.html?delivery={}", delivery.as_str());
-        let label = format!(
-            "scroll-overlay-{}",
-            SCROLL_OVERLAY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
-        *CURRENT_SCROLL_OVERLAY.lock().unwrap() = Some(label.clone());
-        let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
-            .title("Select scrolling region")
-            .position(origin.0, origin.1)
-            .inner_size(size.0, size.1)
-            .decorations(false)
-            .transparent(true)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .resizable(false)
-            .build()?;
-        win.set_focus()?;
+    let opened = summoned(app, || {
+        let mut first = None;
+        for (origin, size) in displays_from_cursor(app) {
+            let url = format!("scroll-overlay/index.html?delivery={}", delivery.as_str());
+            let label = format!(
+                "scroll-overlay-{}",
+                SCROLL_OVERLAY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
+            SCROLL_OVERLAYS.lock().unwrap().push(label.clone());
+            let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+                .title("Select scrolling region")
+                .position(origin.0, origin.1)
+                .inner_size(size.0, size.1)
+                .decorations(false)
+                .transparent(true)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .focused(first.is_none())
+                // A drag on another display starts with the click that focuses its overlay.
+                .accept_first_mouse(true)
+                .build()?;
+            first.get_or_insert(win);
+        }
+        if let Some(win) = first {
+            win.set_focus()?;
+        }
         Ok(())
-    })
+    });
+    if opened.is_err() {
+        close_scroll_overlay(app); // not half a set of them over the user's screens
+    }
+    opened
 }
 
-/// Close the selection overlay if present, on purpose: its destruction is then not reported
+/// Close the selection overlays if present, on purpose: their destruction is then not reported
 /// as an abandoned selection.
 pub fn close_scroll_overlay(app: &AppHandle) {
-    let label = CURRENT_SCROLL_OVERLAY.lock().unwrap().take();
-    if let Some(win) = label.and_then(|l| app.get_webview_window(&l)) {
+    let labels = std::mem::take(&mut *SCROLL_OVERLAYS.lock().unwrap());
+    for win in labels.iter().filter_map(|l| app.get_webview_window(l)) {
         let _ = win.close();
     }
 }
