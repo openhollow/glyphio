@@ -19,7 +19,7 @@ jobs:
           gh release view -R VirtualDrivers/Virtual-Display-Driver --json tagName,assets --jq '.tagName, .assets[].name'
           gh release view -R nefarius/nefcon --json tagName,assets --jq '.tagName, .assets[].name'
           mkdir vdd, nefcon | Out-Null
-          gh release download -R VirtualDrivers/Virtual-Display-Driver -D vdd
+          gh release download -R VirtualDrivers/Virtual-Display-Driver -p '*x64.Driver.Only.zip' -D vdd
           gh release download -R nefarius/nefcon -p '*.zip' -D nefcon
           Get-ChildItem vdd, nefcon -Filter *.zip | ForEach-Object { Expand-Archive $_ -DestinationPath ($_.FullName -replace '\.zip$','') -Force }
           Get-ChildItem vdd, nefcon -Recurse -File | ForEach-Object { "$($_.Length) $($_.FullName)" }
