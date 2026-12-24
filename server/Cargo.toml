@@ -33,8 +33,8 @@ rand = "0.8"
 # storage
 rusqlite = { version = "0.32", features = ["bundled"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-aws-config = { version = "1", default-features = false, features = ["behavior-version-latest", "rustls"] }
-aws-sdk-dynamodb = { version = "1", default-features = false, features = ["behavior-version-latest", "rustls"] }
+aws-config = { version = "1", default-features = false, features = ["behavior-version-latest", "rustls", "rt-tokio"] }
+aws-sdk-dynamodb = { version = "1", default-features = false, features = ["behavior-version-latest", "rustls", "rt-tokio"] }
 
 [dev-dependencies]
 tempfile = "3"
