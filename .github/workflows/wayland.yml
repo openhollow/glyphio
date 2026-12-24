@@ -23,13 +23,13 @@ jobs:
           cat > in.sh <<'P'
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -q >/dev/null
-          apt-get install -y -q --no-install-recommends kwin-wayland kwin-common xdg-desktop-portal-kde xdg-desktop-portal qt6-wayland libgl1-mesa-dri libegl-mesa0 libgbm1 dbus-x11 xwayland python3 zenity file ca-certificates kdialog libcap2-bin gdb libglib2.0-bin systemd qml6-module-qt5compat-graphicaleffects qml6-module-org-kde-kquickcontrols /w/*.deb >/w/apt.log 2>&1 || tail -20 /w/apt.log
+          apt-get install -y -q --no-install-recommends kwin-wayland kwin-common xdg-desktop-portal-kde xdg-desktop-portal qt6-wayland libgl1-mesa-dri libegl-mesa0 libgbm1 dbus-x11 xwayland python3 zenity file ca-certificates kdialog libcap2-bin gdb libglib2.0-bin systemd qml6-module-qt5compat-graphicaleffects qml6-module-org-kde-kcmutils qml6-module-org-kde-kquickcontrols /w/*.deb >/w/apt.log 2>&1 || tail -20 /w/apt.log
           useradd -m u; chmod 666 /dev/dri/*; mkdir -p /tmp/.X11-unix; chmod 1777 /tmp/.X11-unix; chmod 777 /w
           setcap -r /usr/bin/kwin_wayland 2>/dev/null
           su u -s /bin/bash -c "dbus-run-session -- timeout -k 5 150 bash /w/sess.sh"
           P
           cat > sess.sh <<'P'
-          export XDG_RUNTIME_DIR=/tmp/xr XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 QT_FORCE_STDERR_LOGGING=1 KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 EGL_LOG_LEVEL=debug LANG=C.UTF-8
+          export XDG_RUNTIME_DIR=/tmp/xr XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 QT_FORCE_STDERR_LOGGING=1 KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 EGL_LOG_LEVEL=debug LANG=C.UTF-8
           mkdir -m 700 $XDG_RUNTIME_DIR; cd ~
           n=0
           for try in "X=1" "KWIN_COMPOSE=O2" "KWIN_COMPOSE=O2 LIBGL_ALWAYS_SOFTWARE=1" "KWIN_COMPOSE=O2ES GALLIUM_DRIVER=llvmpipe"; do
