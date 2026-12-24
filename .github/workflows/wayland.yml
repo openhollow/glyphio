@@ -48,7 +48,7 @@ jobs:
           sleep 5; /usr/libexec/xdg-desktop-portal -v -r > /w/xdp.log 2>&1 & sleep 6
           timeout 10 busctl --user introspect org.kde.KWin.ScreenShot2 /org/kde/KWin/ScreenShot2 | head -5
           for a in "" Glyphio; do timeout 10 gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot "$a" "['yes']"; done
-          mkdir -p ~/.local/share
+          mkdir -p ~/.local/share ~/Pictures
           glyphio --at-login > /w/g.log 2>&1 & sleep 10
           timeout 25 glyphio --capture visible --silent; echo "capture said $?"; sleep 6
           find ~ -name '*.png' | xargs -r file
