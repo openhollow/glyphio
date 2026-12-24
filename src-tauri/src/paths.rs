@@ -244,7 +244,8 @@ mod tests {
         let root = PathBuf::from(format!("/media/a/{}/Glyphio Data", "A Very Long Stick Name ".repeat(3)));
         let deep = root.join("espanso/runtime");
         let moved = runtime_dir_for(&deep, &root, Some("/run/user/1000".into()));
-        assert!(moved.to_string_lossy().starts_with("/run/user/1000/glyphio-"), "{}", moved.display());
+        assert_eq!(moved.parent(), Some(Path::new("/run/user/1000")));
+        assert!(moved.file_name().unwrap().to_string_lossy().starts_with("glyphio-"), "{}", moved.display());
         assert!(moved.join("espansoworkerv2.sock").as_os_str().len() < 104);
         // Stable for the same copy, different for another.
         assert_eq!(moved, runtime_dir_for(&deep, &root, Some("/run/user/1000".into())));
