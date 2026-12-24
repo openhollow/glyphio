@@ -339,8 +339,8 @@ impl ClipboardWatch {
         Self { inner: Mutex::new(inner) }
     }
 
-    /// Changes seen so far. A round trip first, so a change made just before this call (our
-    /// own write, which `clipboard::ignore_own_write` needs to see) has already been counted.
+    /// Changes seen so far. A round trip first, so a change the server had
+    /// already handled before this call is counted.
     pub fn counter(&self) -> i64 {
         let mut guard = self.inner.lock().unwrap();
         let Some(w) = guard.as_mut() else { return 0 };
@@ -491,6 +491,7 @@ mod tests {
         let before = watch.counter();
         let pasteboard = crate::platform::linux::platform().pasteboard;
         pasteboard.write_png(png.get_ref()).unwrap();
+        pasteboard.counter_after_own_write();
         assert!(watch.counter() > before, "the write counts as a change");
         let back = arboard::Clipboard::new().unwrap().get_image().unwrap();
         assert_eq!((back.width, back.height, &back.bytes[..]), (6, 4, &ours.as_raw()[..]));

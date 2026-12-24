@@ -68,7 +68,7 @@ pub fn platform() -> Platform {
         windows: Box::new(screen),
         inspector: Box::new(Unsupported),
         input: Box::new(screen),
-        pasteboard: Box::new(Clipboard { watch: x11::ClipboardWatch::new(), writer: Mutex::new(None) }),
+        pasteboard: Box::new(Clipboard { session, watch: x11::ClipboardWatch::new(), writer: Mutex::new(None) }),
         permissions: Box::new(screen),
         autostart: Box::new(Linux),
         process: Box::new(process::Os),
@@ -303,13 +303,35 @@ impl Permissions for Screen {
 /// An X11 or Wayland clipboard serves its contents from the process that set them, so the
 /// writer stays alive for as long as the app does.
 struct Clipboard {
+    session: Session,
     watch: x11::ClipboardWatch,
     writer: Mutex<Option<arboard::Clipboard>>,
+}
+
+impl Clipboard {
+    /// The app's own handle on the clipboard, opened on first use.
+    fn with_writer<T>(&self, f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>) -> Result<T, arboard::Error> {
+        let mut writer = self.writer.lock().unwrap();
+        if writer.is_none() {
+            *writer = Some(arboard::Clipboard::new()?);
+        }
+        f(writer.as_mut().expect("just set"))
+    }
 }
 
 impl Pasteboard for Clipboard {
     fn change_counter(&self) -> i64 {
         self.watch.counter()
+    }
+    /// An X11 write is sent without waiting for the server, on a connection the whole process
+    /// shares, while the watch listens on its own. Looking at once could miss the write and later
+    /// take it for someone else's. A read on the shared connection waits for the server to have
+    /// handled everything sent before it; what it finds doesn't matter.
+    fn counter_after_own_write(&self) -> i64 {
+        if self.session == Session::X11 {
+            let _ = self.with_writer(|c| c.get_text());
+        }
+        self.change_counter()
     }
     fn is_concealed(&self) -> bool {
         self.watch.is_concealed()
@@ -317,14 +339,8 @@ impl Pasteboard for Clipboard {
     fn write_png(&self, png: &[u8]) -> anyhow::Result<()> {
         let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)?.into_rgba8();
         let (width, height) = (img.width() as usize, img.height() as usize);
-        let mut writer = self.writer.lock().unwrap();
-        if writer.is_none() {
-            *writer = Some(arboard::Clipboard::new().map_err(|e| anyhow!("the clipboard is not available: {e}"))?);
-        }
         let image = arboard::ImageData { width, height, bytes: img.into_raw().into() };
-        writer.as_mut().expect("just set").set_image(image).map_err(|e| {
-            anyhow!("could not write to the clipboard: {e}")
-        })
+        self.with_writer(|c| c.set_image(image)).map_err(|e| anyhow!("could not write to the clipboard: {e}"))
     }
 }
 
