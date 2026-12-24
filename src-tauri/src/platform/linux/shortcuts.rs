@@ -65,13 +65,13 @@ async fn run(
     answered: Box<dyn FnOnce(Result<Vec<String>, String>) + Send>,
     mut stopped: oneshot::Receiver<()>,
 ) {
-    // Desktops name the app in their dialog by its desktop entry. Older portals have no such
-    // call, and a copy that isn't installed has no entry; neither stops the shortcuts.
-    if let Ok(id) = "io.glyphio.app".parse() {
-        if let Err(e) = ashpd::register_host_app(id).await {
-            log::debug!("the portal did not take the app id: {e}");
-        }
+    // Plasma 5 has the portal but never assigns anything: it only opens System Settings, at every
+    // launch, on a page that doesn't list the app.
+    let plasma = std::env::var("KDE_SESSION_VERSION").ok();
+    if plasma.as_deref() == Some("5") {
+        return answered(Err(NO_PORTAL.into()));
     }
+    super::portal::introduce().await;
     let portal = match GlobalShortcuts::new().await {
         Ok(p) => p,
         Err(e) => {
@@ -97,7 +97,12 @@ async fn run(
         .collect();
     let bind = async {
         let request = portal.bind_shortcuts(&session, &list, None).await?;
-        request.response().map(|r| r.shortcuts().iter().map(|s| s.id().to_string()).collect::<Vec<_>>())
+        // Plasma also lists the shortcuts the person declined, with no keys. Other desktops may
+        // leave the keys out of ones that do work.
+        request.response().map(|r| {
+            let assigned = r.shortcuts().iter().filter(|s| plasma.is_none() || !s.trigger_description().is_empty());
+            assigned.map(|s| s.id().to_string()).collect::<Vec<_>>()
+        })
     };
     let result = tokio::select! {
         r = tokio::time::timeout(ANSWER_LIMIT, bind) => match r {

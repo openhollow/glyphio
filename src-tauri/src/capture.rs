@@ -305,6 +305,7 @@ fn capture_request(
     whole_window: bool,
 ) -> anyhow::Result<()> {
     if mode == CaptureMode::Scrolling {
+        platform::current().input.can_scroll()?;
         // The region is dragged first; the overlay carries the decision back with the rect.
         let app2 = app.clone();
         return on_main(app, move || {

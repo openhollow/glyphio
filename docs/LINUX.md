@@ -2,8 +2,8 @@
 
 Status: **built and tested in CI on X11**. Every piece below exists. The packages are built by
 GitHub, and the built app is started there under X11, where a typed trigger must expand and a
-capture must reach History (`scripts/smoke.py`). What Wayland offers differs between desktops,
-and those paths have only unit tests: try them on yours.
+capture must reach History (`scripts/smoke.py`). What Wayland offers differs between desktops;
+[what was tried by hand](#wayland-desktops) is listed below.
 
 ## The short version
 
@@ -15,18 +15,39 @@ portals offer, and the rest is switched off with an explanation instead of faili
 
 | Capability | X11 | Wayland |
 | --- | --- | --- |
-| Visible screen, front window, region | `GetImage` over `x11rb`. The region picker is the screenshot portal, or `slop` where there is no portal | `org.freedesktop.portal.Screenshot`. Its interactive mode is the region picker. "Visible" is the whole desktop, since Wayland won't say where the cursor is |
+| Visible screen, front window, region | `GetImage` over `x11rb`. The region picker is the screenshot portal, or `slop` where there is no portal | `org.freedesktop.portal.Screenshot`. Its interactive mode is the region picker, and stands in when the desktop refuses a picture without asking. "Visible" is the whole desktop, since Wayland won't say where the cursor is |
 | Front window details (title, pid, bounds) | `_NET_ACTIVE_WINDOW`, `_NET_WM_PID`, `_NET_WM_NAME` | Not available. Window modes fall back to the portal picker |
 | Scrolling capture | XTest scroll events plus the pure stitcher | Off: there is no input injection |
 | Paste into the front app | XTest Ctrl+V | Off: Glyphio copies and says "press Ctrl+V" |
 | Clipboard history | Text and images through the clipboard plugin. XFixes owner-change events stand in for macOS's change counter | Owner changes are seen through XWayland, which most compositors keep in sync with the Wayland clipboard. A native `wl-data-control` watcher is a later option |
 | Concealed clipboard (password managers) | `x-kde-passwordManagerHint` target | Same |
-| Global hotkeys | `tauri-plugin-global-shortcut` | `org.freedesktop.portal.GlobalShortcuts` (KDE, GNOME 48+), else a [command](INSTALL.md#commands) the user binds in their desktop's settings |
-| Text expansion (engine) | espanso's X11 backend | espanso's Wayland backend over evdev/uinput, which needs the user in the `input` group |
+| Global hotkeys | `tauri-plugin-global-shortcut` | `org.freedesktop.portal.GlobalShortcuts` (Plasma 6, GNOME 48+), else a [command](INSTALL.md#commands) the user binds in their desktop's settings |
+| Text expansion (engine) | espanso's X11 backend | espanso's Wayland backend: it reads the keyboards and types through `/dev/uinput`, which needs the `input` group and a [udev rule](../packaging/linux/70-glyphio-uinput.rules), plus `wl-clipboard`. [Setup](INSTALL.md#linux) |
 | Page identity (URL, title) | Window-title parsing only. AT-SPI is a later option | Not available |
 | Text recognition | `tesseract` if installed, otherwise the action says how to install it | Same |
 | Launch at login | XDG autostart entry (done) | Same (done) |
-| Permissions | None to ask for | The portal asks per capture. The engine needs `input` group membership, explained in setup |
+| Permissions | None to ask for | The portal asks per capture. The engine is not started until its keyboard access is there, and Settings says what to run |
+
+## Wayland desktops
+
+Portals decide per app, by an app id. Glyphio is always `Glyphio`: it registers that name with the
+portal (`portal.rs`, `introduce`), because the name the portal works out by itself changes with how
+the app was started, and is empty at login. The portal looks the name up in the installed
+`.desktop` files, so an AppImage writes a hidden one for itself (`entry.rs`). A portable copy
+writes nothing and gets what the desktop offers without a name.
+
+| Desktop | Shortcuts | Captures |
+| --- | --- | --- |
+| GNOME 46 (Ubuntu 24.04) | No portal: bind `glyphio --capture <mode>` in Settings | Visible screen, region and window |
+| GNOME 50 (Ubuntu 26.04) | GNOME asks once, then remembers | Region and window through GNOME's picker. GNOME asks whether to allow pictures of the whole screen only while a Glyphio window is in front; until that is allowed, "Visible" opens the picker |
+| Plasma 5.27 | Its portal never assigns any, so Glyphio doesn't ask: bind the command | Not confirmed: its test session could not draw one |
+| Plasma 6.6 | Plasma asks once, then remembers. Change them in System Settings | Plasma asks once whether to allow pictures of the whole screen, and has its own dialog for the rest. The first gives a picture of the whole desktop; taking one through the dialog is not confirmed |
+
+Checked on 2026-12-24 in test sessions without a graphics card.
+
+Expanding snippets was checked with a virtual keyboard under sway, and is checked again for every
+package (`scripts/smoke-wayland.sh`). It does not work in terminals: the text is pasted with
+Ctrl+V, which terminals ignore, and Wayland doesn't say that a terminal is in front.
 
 ## Portable copy (done)
 

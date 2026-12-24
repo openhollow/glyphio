@@ -18,7 +18,11 @@
           "tesseract-ocr",
           "wl-clipboard",
           "slop"
-        ]
+        ],
+        "files": {
+          "/usr/lib/udev/rules.d/70-glyphio-uinput.rules": "../packaging/linux/70-glyphio-uinput.rules"
+        },
+        "postInstallScript": "../packaging/linux/postinst.sh"
       }
     }
   }
