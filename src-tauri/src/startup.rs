@@ -45,7 +45,7 @@ pub fn command(args: impl IntoIterator<Item = impl AsRef<str>>) -> Option<Result
     if let Some(mode) = value("--capture") {
         let silent = args.iter().any(|a| a == "--silent");
         return Some(
-            crate::capture::lifecycle::CaptureMode::try_from(mode.as_str())
+            mode.parse::<crate::capture::lifecycle::CaptureMode>()
                 .map(|m| Action::Capture { mode: m.as_str(), silent }),
         );
     }

@@ -342,7 +342,7 @@ impl Session {
             let _ = reply.send(Reply::Working);
             Owner::App(reply)
         } else {
-            let mode = match CaptureMode::try_from(mode) {
+            let mode = match mode.parse() {
                 Ok(m @ (CaptureMode::Snip | CaptureMode::PageOnly | CaptureMode::ScrollingPage)) => m,
                 _ => anyhow::bail!("Glyphio does not know the capture {mode:?}. Update the app."),
             };
