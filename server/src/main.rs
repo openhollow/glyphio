@@ -9,6 +9,7 @@ mod admin;
 mod auth;
 mod cli;
 mod error;
+mod personal;
 mod ratelimit;
 mod rbac;
 mod routes;
@@ -30,6 +31,8 @@ pub struct AppState {
     pub default_role: sync_proto::Role,
     /// First-run setup page state (a one-time code while no owner exists).
     pub setup: Arc<setup::Setup>,
+    /// Whether to offer encrypted sync of people's own snippets (`PERSONAL_SYNC`).
+    pub personal: bool,
 }
 
 #[tokio::main]
@@ -145,6 +148,11 @@ async fn build_state() -> Result<AppState, String> {
         limiter: Arc::new(ratelimit::RateLimiter::new(per_min)),
         default_role,
         setup: Arc::new(setup),
+        personal: match std::env::var("PERSONAL_SYNC").as_deref() {
+            Err(_) | Ok("") | Ok("on") => true,
+            Ok("off") => false,
+            Ok(v) => return Err(format!("invalid PERSONAL_SYNC {v:?} (on|off)")),
+        },
     })
 }
 
@@ -156,6 +164,10 @@ pub fn router(state: AppState) -> Router {
         // Self-service membership: join by redeeming an invite, leave on your own.
         .route("/invites/redeem", axum::routing::post(routes::redeem_invite))
         .route("/teams/{team}/membership", axum::routing::delete(routes::leave_team))
+        // The caller's own snippets, sealed on their devices.
+        .route("/personal/key", axum::routing::put(personal::start))
+        .route("/personal/changes", get(personal::changes).post(personal::push))
+        .route("/personal", axum::routing::delete(personal::erase))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::auth_middleware));
     let admin_api = Router::new()
         .route("/teams", get(admin::teams).post(admin::create_team))
@@ -216,6 +228,7 @@ mod tests {
             limiter: Arc::new(ratelimit::RateLimiter::new(100_000)),
             default_role: sync_proto::Role::Writer,
             setup: Arc::new(setup::Setup::disabled()),
+            personal: true,
         }
     }
 
@@ -254,6 +267,84 @@ mod tests {
             "id": id, "trigger": ":t", "replacement": replacement, "format": "plain",
             "owner": "ignored", "team": "sec", "updatedAt": ts, "version": version
         })
+    }
+
+    /// Personal stores: one key at a time, private to their `sub`, LWW, and gone when erased.
+    #[tokio::test]
+    async fn personal_store_is_private_and_keyed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (alice, alice_sha) = tok("alice");
+        let (bob, bob_sha) = tok("bob");
+        // Alice belongs to no team at all. Bob owns one.
+        let tokens = format!(
+            r#"[{{"tokenSha256":"{alice_sha}","sub":"alice"}},
+                {{"tokenSha256":"{bob_sha}","sub":"bob","teams":["sec"],"role":"owner"}}]"#
+        );
+        let state = test_state(&dir, &tokens);
+        let app = router(state.clone());
+        let (k1, k2) = ("a".repeat(32), "b".repeat(32));
+        let key = |k: &str| Some(serde_json::json!({ "keyId": k }));
+        let rec = |id: &str, version: i64, sealed: &str| {
+            serde_json::json!({"id": id, "updatedAt": "2026-12-24T00:00:00.000Z",
+                               "version": version, "sealed": sealed})
+        };
+        let push = |k: &str, recs: Vec<serde_json::Value>| {
+            Some(serde_json::json!({ "keyId": k, "records": recs }))
+        };
+        let changes = |k: &str, since: u64| format!("/v1/personal/changes?keyId={k}&since={since}");
+
+        let (_, me) = req(&app, "GET", "/v1/me", &alice, None).await;
+        assert!(me["personal"]["maxSealed"].as_u64().unwrap() > 0 && me["personal"]["keyId"].is_null());
+        // Nothing works before a key is set, and a second key is refused.
+        assert_eq!(req(&app, "GET", &changes(&k1, 0), &alice, None).await.0, StatusCode::CONFLICT);
+        assert_eq!(req(&app, "PUT", "/v1/personal/key", &alice, key("short")).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(req(&app, "PUT", "/v1/personal/key", &alice, key(&k1)).await.0, StatusCode::OK);
+        assert_eq!(req(&app, "PUT", "/v1/personal/key", &alice, key(&k1)).await.0, StatusCode::OK);
+        assert_eq!(req(&app, "PUT", "/v1/personal/key", &alice, key(&k2)).await.0, StatusCode::CONFLICT);
+        assert_eq!(req(&app, "GET", "/v1/me", &alice, None).await.1["personal"]["keyId"], k1);
+
+        let (st, ack) = req(&app, "POST", "/v1/personal/changes", &alice, push(&k1, vec![rec("s", 2, "new"), rec("t", 1, "x")])).await;
+        assert_eq!(st, StatusCode::OK, "{ack}");
+        let (_, ack) = req(&app, "POST", "/v1/personal/changes", &alice, push(&k1, vec![rec("s", 1, "old")])).await;
+        assert_eq!(ack["records"][0]["status"], "superseded");
+        assert_eq!(ack["records"][0]["serverRecord"]["sealed"], "new");
+        assert_eq!(req(&app, "POST", "/v1/personal/changes", &alice, push(&k2, vec![rec("s", 9, "x")])).await.0, StatusCode::CONFLICT);
+        let big = "x".repeat(sync_proto::limits::MAX_SEALED + 1);
+        assert_eq!(req(&app, "POST", "/v1/personal/changes", &alice, push(&k1, vec![rec("b", 1, &big)])).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Bob, an owner, has his own empty store even with Alice's key id.
+        assert_eq!(req(&app, "PUT", "/v1/personal/key", &bob, key(&k1)).await.0, StatusCode::OK);
+        let (_, page) = req(&app, "GET", &changes(&k1, 0), &bob, None).await;
+        assert_eq!(page["records"].as_array().unwrap().len(), 0);
+
+        // Pages stop at the byte budget but always move forward.
+        let half = "y".repeat(sync_proto::limits::PERSONAL_PAGE_BYTES * 2 / 3);
+        for id in ["p1", "p2"] {
+            req(&app, "POST", "/v1/personal/changes", &alice, push(&k1, vec![rec(id, 1, &half)])).await;
+        }
+        let (mut since, mut seen, mut pages) = (0, Vec::new(), 0);
+        loop {
+            let (_, page) = req(&app, "GET", &changes(&k1, since), &alice, None).await;
+            seen.extend(page["records"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()));
+            since = page["nextCursor"].as_u64().unwrap();
+            pages += 1;
+            if page["more"] == false { break; }
+        }
+        assert_eq!(seen, ["s", "t", "p1", "p2"]);
+        assert_eq!(pages, 2);
+
+        // Erasing frees the key, and the old one stops working everywhere.
+        assert_eq!(req(&app, "DELETE", "/v1/personal", &alice, None).await.0, StatusCode::OK);
+        assert_eq!(req(&app, "GET", &changes(&k1, 0), &alice, None).await.0, StatusCode::CONFLICT);
+        assert_eq!(req(&app, "PUT", "/v1/personal/key", &alice, key(&k2)).await.0, StatusCode::OK);
+        let (_, page) = req(&app, "GET", &changes(&k2, 0), &alice, None).await;
+        assert_eq!(page["records"].as_array().unwrap().len(), 0);
+        assert_eq!(req(&app, "GET", &changes(&k1, 0), &bob, None).await.0, StatusCode::OK, "Bob's is untouched");
+
+        // The operator can turn it off.
+        let app = router(AppState { personal: false, ..state });
+        assert!(req(&app, "GET", "/v1/me", &alice, None).await.1["personal"].is_null());
+        assert_eq!(req(&app, "GET", &changes(&k2, 0), &alice, None).await.0, StatusCode::NOT_FOUND);
     }
 
     /// First-run setup: the code is required, it creates a redeemable owner, and the page is
@@ -920,6 +1011,7 @@ mod tests {
             limiter: Arc::new(ratelimit::RateLimiter::new(1000)),
             default_role: sync_proto::Role::Writer,
             setup: Arc::new(setup::Setup::disabled()),
+            personal: true,
         };
         let app = router(state);
 

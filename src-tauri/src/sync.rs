@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use sync_client::auth::{AuthProvider, OidcAuth, StaticTokenAuth};
 use sync_client::engine::SyncEngine;
 use sync_client::http::HttpSync;
+use sync_client::personal::{KeyStore, Keychain};
 use sync_client::{SyncConfig, SyncStatus};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -52,6 +53,10 @@ impl SyncState {
                 Some(SyncConfig::default()) // managed-but-broken = locked and off
             }
         }
+    }
+
+    fn engine(&self) -> Option<Arc<SyncEngine>> {
+        self.engine.lock().unwrap().clone()
     }
 
     pub fn is_managed(&self) -> bool {
@@ -114,6 +119,7 @@ impl SyncState {
             self.store(app),
             provider,
             auth,
+            Box::new(Keychain),
             cfg.interval(),
             Box::new(move |s| emit_status(&handle, s)),
         );
@@ -275,6 +281,83 @@ pub async fn sync_leave_team(app: AppHandle, team: String) -> CmdResult<()> {
     Ok(())
 }
 
+// ---- the user's own snippets on their other devices ----------------------------
+
+const NOT_CONNECTED: &str = "Connect to a sync server and sign in first.";
+
+/// Turn on encrypted sync of the user's own snippets on their first device. Returns the sync key.
+/// With `start_over`, the server's copy under a lost key is deleted first.
+#[tauri::command]
+pub async fn personal_sync_create(app: AppHandle, start_over: bool) -> CmdResult<String> {
+    let engine = app.state::<AppState>().sync.engine().ok_or(NOT_CONNECTED)?;
+    let made = if start_over {
+        engine.personal_start_over().await
+    } else {
+        engine.personal_create().await
+    };
+    made.map_err(|e| e.to_string())
+}
+
+/// Turn it on here with the sync key from another device.
+#[tauri::command]
+pub async fn personal_sync_join(app: AppHandle, key: String) -> CmdResult<()> {
+    let engine = app.state::<AppState>().sync.engine().ok_or(NOT_CONNECTED)?;
+    engine.personal_join(&key).await.map_err(|e| e.to_string())
+}
+
+/// Turn it off here, and with `erase` delete the server's copy too.
+#[tauri::command]
+pub async fn personal_sync_disable(app: AppHandle, erase: bool) -> CmdResult<()> {
+    let engine = app.state::<AppState>().sync.engine().ok_or(NOT_CONNECTED)?;
+    engine.personal_disable(erase).await.map_err(|e| e.to_string())
+}
+
+/// The sync key, to enter on another device.
+#[tauri::command]
+pub fn personal_sync_key() -> CmdResult<Option<String>> {
+    Ok(Keychain.load().map_err(|e| e.to_string())?.map(|k| k.display()))
+}
+
+/// A link that connects another of the user's devices to the same server and account. In token
+/// mode it holds the credential itself, so it is as private as a password. The sync key is
+/// deliberately not in it.
+#[tauri::command]
+pub fn sync_device_link(state: State<AppState>) -> CmdResult<String> {
+    let cfg = state.sync.config();
+    cfg.validate().map_err(|e| e.to_string())?;
+    let token = match cfg.auth_mode.as_str() {
+        "token" => Some(StaticTokenAuth::token().map_err(|e| e.to_string())?.ok_or(NOT_CONNECTED)?),
+        _ => None,
+    };
+    Ok(device_link(&cfg, token.as_deref()))
+}
+
+/// Copy a sync key or device link without it landing in Glyphio's own clipboard history.
+#[tauri::command]
+pub fn copy_sync_secret(app: AppHandle, text: String) -> CmdResult<()> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    app.clipboard().write_text(text).map_err(|e| e.to_string())?;
+    crate::clipboard::ignore_own_write();
+    Ok(())
+}
+
+fn device_link(cfg: &SyncConfig, token: Option<&str>) -> String {
+    let mut u = url::Url::parse("glyphio://join").expect("a valid base");
+    {
+        let mut q = u.query_pairs_mut();
+        q.append_pair("server", &cfg.backend_url)
+            .append_pair("mode", &cfg.auth_mode)
+            .append_pair("device", "1");
+        if cfg.auth_mode == "oidc" {
+            q.append_pair("issuer", &cfg.issuer).append_pair("clientId", &cfg.client_id);
+        }
+        if let Some(t) = token {
+            q.append_pair("token", t);
+        }
+    }
+    u.into()
+}
+
 /// The invite code inside whatever the user pasted: a bare code, or a `glyphio://join?...`
 /// link with a `token` parameter.
 fn invite_code(input: &str) -> Option<String> {
@@ -332,6 +415,8 @@ pub struct InviteInfo {
     /// teams within its own organization, and what stops a second invite from displacing the
     /// first on a personal one.
     pub join_only: bool,
+    /// Made by [`sync_device_link`]: connects another of the same person's devices.
+    pub device: bool,
 }
 
 /// Whether two backend URLs address the same server (ignoring a trailing slash and case).
@@ -355,6 +440,7 @@ fn parse_invite_url(url: &str) -> Result<(InviteInfo, Option<String>), String> {
         has_token: token.is_some(),
         issuer: q.get("issuer").cloned(),
         client_id: q.get("clientId").cloned(),
+        device: q.get("device").is_some_and(|d| d == "1"),
         join_only: false, // decided by the caller, which knows the current connection
     };
     // Validate the resulting config up front so a bad link fails at parse, not after apply.
@@ -379,7 +465,19 @@ fn parse_invite_url(url: &str) -> Result<(InviteInfo, Option<String>), String> {
 pub fn parse_invite(state: State<AppState>, url: String) -> CmdResult<InviteInfo> {
     let (mut info, _) = parse_invite_url(&url)?;
     let cfg = state.sync.config();
-    info.join_only = cfg.enabled && same_backend(&info.server, &cfg.backend_url);
+    let same = same_backend(&info.server, &cfg.backend_url);
+    if info.device {
+        // Its token is the other device's own credential. Redeeming that as an invite would
+        // revoke it, so a device link only ever connects a device that isn't signed in.
+        if state.sync.engine().is_some() {
+            return Err("This device is already connected. Sign out here first to use a link from another device.".into());
+        }
+        if state.sync.is_managed() && !same {
+            return Err("This install is managed by your organization — it can only connect to your organization's server.".into());
+        }
+        return Ok(info);
+    }
+    info.join_only = cfg.enabled && same;
     if state.sync.is_managed() && !info.join_only {
         return Err(
             "This install is managed by your organization — it can only join teams on your organization's server."
@@ -399,7 +497,18 @@ pub async fn apply_invite(app: AppHandle, url: String) -> CmdResult<()> {
         let cfg = state.sync.config();
         // Same backend → this is a join, not a reconnection: redeem the invite with the
         // credential already signed in so the teams we have are kept.
-        if cfg.enabled && same_backend(&info.server, &cfg.backend_url) {
+        if info.device && state.sync.engine().is_some() {
+            return Err("This device is already connected. Sign out here first.".into());
+        }
+        if info.device && state.sync.is_managed() && same_backend(&info.server, &cfg.backend_url) {
+            // The connection is fixed and already right; only the credential is missing.
+            if let Some(t) = token.filter(|_| cfg.auth_mode == "token") {
+                StaticTokenAuth::set_token(&t).map_err(|e| e.to_string())?;
+                state.sync.rebuild(&app, Some(Box::new(StaticTokenAuth)));
+            }
+            return Ok(());
+        }
+        if !info.device && cfg.enabled && same_backend(&info.server, &cfg.backend_url) {
             let Some(code) = token else {
                 // OIDC invite for the server we're on: membership comes from the identity
                 // provider, so there is nothing to apply here.
@@ -475,6 +584,30 @@ mod tests {
         assert!(invite_code("glyphio://join?server=https://s.example.com&mode=oidc").is_none());
         assert!(invite_code("https://example.com/join").is_none());
         assert!(invite_code("   ").is_none());
+    }
+
+    #[test]
+    fn device_links_carry_the_connection_and_nothing_else() {
+        let token = SyncConfig {
+            enabled: true,
+            backend_url: "https://s.example.com".into(),
+            auth_mode: "token".into(),
+            ..Default::default()
+        };
+        let (info, t) = parse_invite_url(&device_link(&token, Some("a+b/c"))).unwrap();
+        assert!(info.device && info.has_token);
+        assert_eq!((info.server.as_str(), t.as_deref()), ("https://s.example.com", Some("a+b/c")));
+        let oidc = SyncConfig {
+            auth_mode: "oidc".into(),
+            issuer: "https://idp.example.com".into(),
+            client_id: "id".into(),
+            ..token
+        };
+        let (info, t) = parse_invite_url(&device_link(&oidc, None)).unwrap();
+        assert_eq!((info.issuer.as_deref(), info.client_id.as_deref()), (Some("https://idp.example.com"), Some("id")));
+        assert!(t.is_none());
+        // An ordinary invite isn't a device link.
+        assert!(!parse_invite_url("glyphio://join?server=https://s.example.com&token=x").unwrap().0.device);
     }
 
     #[test]

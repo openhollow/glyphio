@@ -142,6 +142,19 @@ dedicated test account, quit Glyphio before a reset, and relaunch the same signe
 | Relaunch after Screen Recording grant | The row reports **Granted** and capture succeeds. | |
 | Screen Recording revoked after being granted | The row refreshes to not granted and offers settings only. | |
 
+## Personal sync matrix
+
+Two computers and a sync server.
+
+| State and action | Expected observation | Result / evidence |
+| --- | --- | --- |
+| Upgrade an install that already uses team sync | *Sync my own snippets* is Off. Nothing of the user's own reaches the server. | |
+| Turn it on, then **Add a device…** and follow the steps on the second computer | The link connects it, the key turns sync on, and the same snippets and groups appear and expand there. | |
+| Copy the key or the link | It is not in Glyphio's clipboard history. | |
+| Edit and delete a snippet on one computer | The other follows within the sync interval, or at once with **Sync now**. | |
+| Quit and reopen the app | It is still On, with no keychain prompt beyond the one for the sign-in. | |
+| **Stop everywhere** | Both keep their snippets; the second says Paused. | |
+
 ## Capture and delivery matrix
 
 For every row, start with another application frontmost. Trigger once from the capture palette and

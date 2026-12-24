@@ -12,7 +12,7 @@ device except content a user *deliberately* shares with a team, over a channel t
 | keystrokes | observed locally by the espanso-fork engine (macOS Accessibility) | never stored, never transmitted; engine is a local child process |
 | screenshots + history | local disk only (`~/Library/Application Support/Glyphio/history`) | **no sync path exists** for history — not a policy, an absence of code |
 | clipboard history | local disk only (`~/Library/Application Support/Glyphio/clipboard`, `0600`) | concealed/transient content never recorded; no sync path; off with one toggle; clearable |
-| personal snippets | local SQLite | excluded from sync at the query level (`team IS NULL` records are never serialized) |
+| personal snippets | local SQLite; a sealed copy on *your* backend if you turn that on | off by default; encrypted on the device with a key the server never has; never serialized readable |
 | team snippets | synced to *your* configured backend | TLS, bearer auth, server-side team authorization, LWW merge |
 | credentials | OS keychain (macOS Keychain / Windows Credential Manager) | never in files, DB, logs, or config |
 
@@ -28,6 +28,13 @@ device except content a user *deliberately* shares with a team, over a channel t
   from it exclusively, enforces per-team authorization on read and write, applies input
   validation and size limits, rate-limits, and never logs tokens or record bodies.
   Least-privilege IAM in the reference AWS deployment.
+- **Your own snippets, end-to-end encrypted.** Turning on *Sync my own snippets* makes a random
+  160-bit key on the first device, kept in the OS keychain and entered by hand on the others.
+  Records are sealed with XChaCha20-Poly1305, which also covers their id, time and version, so a
+  server can withhold records but not read, alter or invent them. It does see their number, rough
+  sizes and edit times. Personal sync is tied to one server and account: connecting to another
+  pauses it. There is no recovery for a lost key; the snippets themselves are still on the
+  devices. A device link holds the sign-in token but never the sync key.
 - **Executable content never syncs.** Command snippets (`kind: command`) and espanso
   `shell`/`script` variables are local-only by design: the server rejects them on push,
   the client excludes them from push and **quarantines** them on pull (executable
@@ -35,8 +42,8 @@ device except content a user *deliberately* shares with a team, over a channel t
   cannot deliver runnable code to a teammate's machine. Imports (JSON/YAML) with
   executable content arrive disabled until the user reviews and explicitly enables each
   one.
-- **Trust boundary:** the backend sees team snippet plaintext (v1 has no E2E encryption —
-  documented future work). Deploy it on infrastructure you trust with that content.
+- **Trust boundary:** the backend sees team snippet plaintext (team sharing has no E2E
+  encryption — documented future work). Deploy it on infrastructure you trust with that content.
 
 ## Client hardening
 

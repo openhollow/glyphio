@@ -21,6 +21,10 @@ thiserror = "1"
 log = "0.4"
 chrono = { version = "0.4", features = ["clock"] }
 base64 = "0.22"
+# Encrypted personal sync (src/personal.rs).
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
 url = "2"
 
 [dev-dependencies]

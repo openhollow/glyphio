@@ -12,13 +12,17 @@
 //!   `snippet_store::SnippetStore` (change-listener → debounced push; pulls applied through the
 //!   store so YAML regeneration and UI refresh happen for free).
 //!
-//! Hard scope rule, enforced here and not just by convention: only records whose `team` is one
-//! of the authenticated identity's teams are ever serialized to the wire. `personal` snippets
-//! and screenshot history have **no code path** into this crate.
+//! * [`personal`] — encryption for the user's own snippets, which sync only after they turn that
+//!   on, and only sealed with a key the server never sees.
+//!
+//! Hard scope rule, enforced here and not just by convention: the only readable records ever
+//! serialized to the wire are those whose `team` is one of the authenticated identity's teams.
+//! Captures and clipboard history have **no code path** into this crate.
 
 pub mod auth;
 pub mod engine;
 pub mod http;
+pub mod personal;
 
 use serde::{Deserialize, Serialize};
 
@@ -137,6 +141,38 @@ pub struct SyncStatus {
     pub last_sync: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    pub personal: PersonalStatus,
+}
+
+/// Encrypted sync of the user's own snippets, as this device sees it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalStatus {
+    pub state: PersonalState,
+    /// What went wrong, in `error` state. It is tried again on the next cycle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Snippets kept on this device because the server takes nothing that large.
+    pub too_large: usize,
+    /// Records in the last pull that this version couldn't read.
+    pub unreadable: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PersonalState {
+    #[default]
+    Off,
+    On,
+    /// The server doesn't offer it.
+    Unsupported,
+    /// Turned on for a different server or account than the one connected now.
+    OtherAccount,
+    /// The server's copy is gone, or was started again with another key.
+    Reset,
+    /// The key is missing from this device's keychain.
+    NeedsKey,
+    Error,
 }
 
 #[cfg(test)]

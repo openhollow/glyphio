@@ -52,14 +52,30 @@ links and `doctor` use the right address. The app refuses plain HTTP except for 
 | `PUBLIC_URL` | Address people use; defaults to `https://$DOMAIN` |
 | `GLYPHIO_VERSION` | Image tag to run; defaults to `latest`. Pin `X.Y` to take only patches |
 | `OIDC_ISSUER`, `OIDC_AUDIENCE`, `TEAMS_CLAIM` | Optional single sign-on; see SETUP.md |
+| `PERSONAL_SYNC` | `off` to not offer encrypted sync of people's own snippets; default `on` |
 | `PROXY_BIND` | Interface for the `own-proxy` profile |
+
+## Your own snippets on all your devices
+
+A server is useful to one person too. Install it as above, with yourself as the owner, then:
+
+1. On your first device, open Settings → Sync and press **Turn on…** under *Sync my own
+   snippets*. Save the sync key it shows.
+2. Press **Add a device…** and follow the two steps on the other device: paste the link, then
+   enter the key.
+
+The server stores these snippets encrypted and has no way to read them or to recover a lost key.
+Set `PERSONAL_SYNC=off` in `.env` to not offer this to the people on your server.
 
 ## What the server can read
 
 Only what members put in **team-shared groups**: those snippets' triggers and text, group
 names, who changed what and when, and each member's identifier and email. It never receives
-personal snippets, screenshots, captures or clipboard history, which stay on each Mac. The
-audit log records counts and identifiers, never snippet text or tokens. Invite tokens are
+screenshots, captures or clipboard history, which stay on each device. People's own snippets
+arrive only if they turn on syncing them, and encrypted: the server sees how many there are,
+their rough sizes and when they changed.
+
+The audit log records counts and identifiers, never snippet text or tokens. Invite tokens are
 stored only as SHA-256 hashes. Whoever runs the host can read the database file, so treat it
 like any other store of your team's text.
 

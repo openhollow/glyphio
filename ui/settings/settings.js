@@ -20,6 +20,7 @@ import { checklistVisible, grantSurface, PERMISSION_KIND } from './permissions.m
 import { formatDiagnostics, shortcutLine, testMessage } from './diagnostics.mjs';
 import { extensionSummary } from './extension-status.mjs';
 import { state, FORMATS, KINDS } from './model.mjs';
+import { personalSyncView } from './personal-sync.mjs';
 import { el, setStatus, openModal, confirmDialog, promptDialog } from './dom.mjs';
 
 const { invoke } = window.__TAURI__.core;
@@ -590,19 +591,21 @@ async function confirmInvite(url) {
   try { info = await invoke('parse_invite', { url }); }
   catch (e) { setStatus(String(e), 'err'); return; }
   const { modal, close } = openModal(`
-    <h3>${info.joinOnly ? 'Join another team?' : 'Join team sync?'}</h3>
-    <p class="confirm-body">${info.joinOnly
+    <h3>${info.device ? 'Connect this device?' : info.joinOnly ? 'Join another team?' : 'Join team sync?'}</h3>
+    <p class="confirm-body">${info.device
+      ? 'This link from another of your devices connects Glyphio here to the same account on:'
+      : info.joinOnly
       ? 'This invite adds a team on the server you already use. Your current teams are kept.'
       : 'This invite configures Glyphio to sync team snippets with:'}</p>
     <div class="invite-summary">
       <div><span class="invite-k">Server</span><code>${escapeHtml(info.server)}</code></div>
       <div><span class="invite-k">Sign-in</span>${info.authMode === 'oidc' ? 'Single sign-on (SSO)' : 'API token' + (info.hasToken ? ' (included in the invite)' : '')}</div>
     </div>
-    <p class="adv-hint">Only accept invites you expect. Personal snippets and captures never
-    leave this device either way.</p>
+    <p class="adv-hint">Only accept links you expect. Your own snippets stay on this device unless
+    you turn on syncing them, and captures always do.</p>
     <div class="modal-actions"><div class="spacer"></div>
       <button class="secondary" data-no>Cancel</button>
-      <button class="primary" data-yes>Join</button>
+      <button class="primary" data-yes>${info.device ? 'Connect' : 'Join'}</button>
     </div>`, { className: 'small' });
   modal.querySelector('[data-no]').addEventListener('click', close);
   modal.querySelector('[data-yes]').addEventListener('click', async () => {
@@ -614,7 +617,7 @@ async function confirmInvite(url) {
         ? 'Joined — the new team’s snippets are on their way.'
         : info.authMode === 'oidc'
           ? 'Connected — now sign in with SSO under Settings → Sync.'
-          : 'Connected — syncing with your team.', 'ok');
+          : info.device ? 'Connected.' : 'Connected — syncing with your team.', 'ok');
       state.selected = 'settings'; state.settingsTab = 'sync';
       renderSidebar(); renderMain();
       await refreshSync();
@@ -905,7 +908,8 @@ async function openEditor(existing) {
 // --- Settings view ----------------------------------------------------------
 
 // --- Sync (Settings → Sync) ---------------------------------------------------
-// Status + config for team snippet sync. Personal snippets and capture history never sync.
+// Status + config for snippet sync: team-shared groups, and the user's own snippets once they
+// turn that on. Captures and clipboard history never sync.
 // Config holds no secrets: OIDC sessions and static tokens live in the OS keychain.
 
 const SYNC_STATE_LABELS = {
@@ -946,7 +950,8 @@ function renderSyncSection(form) {
         ${['idle', 'error', 'syncing'].includes(st.state) ? '<button class="secondary" id="sync-now">Sync now</button> <button class="ghost" id="sync-signout">Sign out</button>' : ''}
       </div>
       ${renderTeamPanel(st)}
-    </div>`;
+    </div>
+    ${renderPersonalSync(st)}`;
 
   const formHtml = `
     <div class="mfield"><label>Enable sync</label><input type="checkbox" id="sc-enabled" ${cfg.enabled ? 'checked' : ''}></div>
@@ -993,17 +998,18 @@ function renderSyncSection(form) {
     // pasted link never switches servers silently.
     body = `
       <div class="sync-off">
-        <p class="adv-hint">Team sync is off — everything stays on this device. Join a team with an
-        invite link from your admin.</p>
+        <p class="adv-hint">Sync is off — everything stays on this device. Join a team with an
+        invite link from your admin, or connect to your own server to have your snippets on all
+        your devices.</p>
         ${inviteHtml}
       </div>
       ${advancedHtml}`;
   }
 
   div.innerHTML = `
-    <h3>Team sync</h3>
-    <p class="adv-hint">Team-shared groups only. Personal snippets, captures and clipboard never
-    leave this device.</p>
+    <h3>Sync</h3>
+    <p class="adv-hint">Groups you share with a team sync with it. Your own snippets stay on this
+    device unless you turn on syncing them below. Captures and clipboard never leave it.</p>
     ${body}`;
 
   const toggleOidc = () => div.querySelectorAll('.sc-oidc').forEach((el) => {
@@ -1060,7 +1066,152 @@ function renderSyncSection(form) {
     await refreshSync();
   });
   wireTeamPanel(div);
+  div.querySelectorAll('[data-personal]').forEach((b) =>
+    b.addEventListener('click', () => PERSONAL_ACTIONS[b.dataset.personal]()));
   form.append(div);
+}
+
+// --- The user's own snippets on their other devices ---------------------------
+
+function renderPersonalSync(st) {
+  const view = personalSyncView(st, words());
+  if (!view) return '';
+  return `
+    <div class="sync-card personal-sync">
+      <div class="personal-sync-head">
+        <strong>Sync my own snippets</strong>
+        <span class="personal-sync-state" data-tone="${view.tone}">${escapeHtml(view.label)}</span>
+      </div>
+      <div class="sync-who">${escapeHtml(view.text)}</div>
+      ${view.notes.map((n) => `<div class="sync-error">${escapeHtml(n)}</div>`).join('')}
+      ${view.actions.length ? `<div class="sync-actions">${view.actions.map((a) =>
+        `<button class="${a.style}" data-personal="${a.id}">${escapeHtml(a.label)}</button>`).join('')}</div>` : ''}
+    </div>`;
+}
+
+const PERSONAL_ACTIONS = {
+  start: startPersonalSync,
+  join: joinPersonalSync,
+  restart: restartPersonalSync,
+  device: showDeviceSetup,
+  stop: stopPersonalSync,
+};
+
+async function startPersonalSync() {
+  const ok = await confirmDialog(
+    'Your own snippets and groups will be encrypted here and copied to your sync server, so your other devices can have them.\n\n'
+    + 'Snippets that run commands or scripts stay on this device.',
+    { confirmLabel: 'Turn on' },
+  );
+  if (!ok) return;
+  await createSyncKey(false);
+}
+
+async function restartPersonalSync() {
+  const ok = await confirmDialog(
+    'Without its key, the encrypted copy on the server can’t be read by anyone, so it will be deleted and replaced by the snippets on this device.\n\n'
+    + 'Your other devices keep their snippets and pause until you enter the new key there.',
+    { confirmLabel: 'Start over', danger: true },
+  );
+  if (ok) await createSyncKey(true);
+}
+
+async function createSyncKey(startOver) {
+  try {
+    const key = await invoke('personal_sync_create', { startOver });
+    await refreshSync();
+    showSyncKey(key);
+  } catch (e) { setStatus(String(e), 'err'); }
+}
+
+async function joinPersonalSync() {
+  const key = await promptDialog('Enter your sync key', {
+    label: 'On your other device: Settings → Sync → Add a device',
+    placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX',
+    confirmLabel: 'Turn on',
+  });
+  if (!key) return;
+  try {
+    await invoke('personal_sync_join', { key });
+    setStatus('Your snippets are on their way.', 'ok');
+    await refreshSync();
+  } catch (e) { setStatus(String(e), 'err'); }
+}
+
+const secretRow = (text, what) => `
+  <div class="secret-row">
+    <code>${escapeHtml(text)}</code>
+    <button class="secondary" data-copy="${what}">Copy</button>
+  </div>`;
+
+function wireSecretRows(modal, secrets) {
+  modal.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', async () => {
+    try {
+      await invoke('copy_sync_secret', { text: secrets[b.dataset.copy] });
+      b.textContent = 'Copied';
+      setTimeout(() => { b.textContent = 'Copy'; }, 2000);
+    } catch (e) { setStatus(String(e), 'err'); }
+  }));
+}
+
+function showSyncKey(key) {
+  const { modal, close } = openModal(`
+    <h3>Save your sync key</h3>
+    <p class="confirm-body">You need it to add another device. Keep a copy somewhere safe, such as
+    a password manager.</p>
+    ${secretRow(key, 'key')}
+    <p class="adv-hint">Nobody can recover it for you, not even whoever runs the server. If you
+    lose it, your snippets are still on your devices and you can start again with a new key.</p>
+    <div class="modal-actions"><div class="spacer"></div>
+      <button class="primary" data-ok>Done</button></div>`, { className: 'small' });
+  wireSecretRows(modal, { key });
+  modal.querySelector('[data-ok]').addEventListener('click', close);
+}
+
+async function showDeviceSetup() {
+  let link; let key;
+  try {
+    [link, key] = await Promise.all([invoke('sync_device_link'), invoke('personal_sync_key')]);
+    if (!key) throw new Error('The sync key is missing from this device.');
+  } catch (e) { setStatus(String(e.message || e), 'err'); return; }
+  const sso = state.syncConfig?.authMode === 'oidc';
+  const { modal, close } = openModal(`
+    <h3>Add a device</h3>
+    <ol class="device-steps">
+      <li>On the other device, paste this link in Settings → Sync${sso ? ', then sign in' : ''}.
+        ${secretRow(link, 'link')}</li>
+      <li>There, press <strong>Enter sync key…</strong> and enter this.
+        ${secretRow(key, 'key')}</li>
+    </ol>
+    <p class="adv-hint">${sso ? 'Treat the key like a password.' : 'Treat both like passwords. The link signs a device in as you.'}</p>
+    <div class="modal-actions"><div class="spacer"></div>
+      <button class="primary" data-ok>Done</button></div>`, { className: 'small' });
+  wireSecretRows(modal, { link, key });
+  modal.querySelector('[data-ok]').addEventListener('click', close);
+}
+
+function stopPersonalSync() {
+  // Only a device that is in step with the server's copy offers to delete it.
+  const canErase = ['on', 'error', 'needsKey'].includes(state.syncStatus?.personal?.state);
+  const { modal, close } = openModal(`
+    <h3>Stop syncing your own snippets?</h3>
+    <p class="confirm-body">Your snippets stay on every device either way.</p>
+    ${canErase ? '<p class="adv-hint">Stopping everywhere also deletes the encrypted copy on the server.</p>' : ''}
+    <div class="modal-actions">
+      ${canErase ? '<button class="danger" data-stop="all">Stop everywhere</button>' : ''}
+      <div class="spacer"></div>
+      <button class="secondary" data-no>Cancel</button>
+      <button class="primary" data-stop="here">Stop here only</button>
+    </div>`, { className: 'small' });
+  modal.querySelector('[data-no]').addEventListener('click', close);
+  modal.querySelectorAll('[data-stop]').forEach((b) => b.addEventListener('click', async () => {
+    close();
+    try {
+      await invoke('personal_sync_disable', { erase: b.dataset.stop === 'all' });
+      setStatus('Stopped syncing your own snippets.', 'ok');
+    } catch (e) { setStatus(String(e), 'err'); }
+    await refreshSync();
+  }));
 }
 
 // Teams + roster inside the sync card. You can belong to as many teams as you're invited to:

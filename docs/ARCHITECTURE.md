@@ -4,9 +4,9 @@
 
 Glyphio is a local-first desktop application that combines text expansion, screenshot capture,
 and clipboard history. macOS is the supported production platform; the [Windows](WINDOWS.md) and
-[Linux](LINUX.md) apps are newer and less tested. Team sync is optional and
-only shares snippet groups deliberately assigned to a team; personal snippets, captures, and
-clipboard history remain local.
+[Linux](LINUX.md) apps are newer and less tested. Sync is optional. It shares snippet groups
+deliberately assigned to a team and, if the user turns that on, keeps their own snippets the same
+on their devices, encrypted. Captures and clipboard history remain local.
 
 The application makes no network calls for sync until a user configures it. The update check is
 separately user-controllable.
@@ -425,8 +425,9 @@ duplicate instance.
 ## Architectural invariants
 
 1. Local-first is the default: configuration, personal snippets, captures, and clipboard history
-   stay on the device.
-2. Sync is opt-in and team-scoped. Command snippets and executable variables never sync.
+   stay on the device unless the user turns on a kind of sync that covers them.
+2. Sync is opt-in: per group for teams, and as a whole for the user's own snippets, which only
+   leave the device sealed. Command snippets and executable variables never sync.
 3. The server is replaceable. Client/server compatibility is defined by the versioned protocol,
    not by the reference implementation.
 4. The espanso fork stays thin. Product behavior belongs in the Tauri application, frontend, or
@@ -442,7 +443,8 @@ duplicate instance.
 | Supervise espanso as a sidecar | It matches espanso's daemon model and limits fork drift | The shell owns process lifecycle and config generation |
 | SQLite + generated YAML | Gives Glyphio rich local state while retaining espanso compatibility | YAML is not user-editable source data |
 | Protocol-compatible BYO backend | Keeps self-hosting and enterprise deployment portable | Wire changes need compatibility discipline |
-| Team-only sync | Reduces accidental disclosure and isolates personal data | Sharing requires an explicit group action |
+| Readable sync for teams only | Reduces accidental disclosure and isolates personal data | Sharing requires an explicit group action |
+| Personal sync under a random key, not a password | The server's copy can't be guessed at offline | The user carries the key to each device, and a lost key can't be recovered |
 | Server-side RBAC and restricted groups | Clients cannot reliably enforce collaboration permissions | Reference server remains a security-critical component |
 
 ## Verification responsibilities

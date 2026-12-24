@@ -24,9 +24,11 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod personal;
 mod portability;
 mod yaml;
 
+pub use personal::{PersonalBinding, PersonalChange};
 pub use portability::{
     parse_json, parse_matches_yaml, ExportDoc, ImportOptions, ImportPlan, ImportReport,
     ImportStatus, ParsedImport,
@@ -295,6 +297,21 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE snippets ADD COLUMN kind TEXT NOT NULL DEFAULT 'text';
     ALTER TABLE snippets ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
+    "#,
+    // v5 — encrypted personal sync (see `personal`): what it is bound to, and which records the
+    // server holds. Both empty unless the user turned it on.
+    r#"
+    CREATE TABLE IF NOT EXISTS personal_sync (
+        one     INTEGER PRIMARY KEY CHECK (one = 1),
+        backend TEXT NOT NULL,
+        sub     TEXT NOT NULL,
+        key_id  TEXT NOT NULL,
+        cursor  INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS personal_pushed (
+        id      TEXT PRIMARY KEY,
+        version INTEGER NOT NULL
+    );
     "#,
 ];
 

@@ -37,7 +37,8 @@ pub async fn me(
         }
     }
     let policy = Some(sync_proto::OrgPolicy { export_team_groups: org.export_team_groups.clone() });
-    Ok(Json(Me { sub: id.sub.clone(), email: id.email.clone(), teams, roles, policy }))
+    let personal = crate::personal::info(&state, &id).await?;
+    Ok(Json(Me { sub: id.sub.clone(), email: id.email.clone(), teams, roles, policy, personal }))
 }
 
 /// Archived teams keep their data but refuse sync (403 + "team archived").
@@ -426,7 +427,7 @@ fn validate(team: &str, batch: &Push) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn check_short(value: &str, field: &str) -> Result<(), ApiError> {
+pub(crate) fn check_short(value: &str, field: &str) -> Result<(), ApiError> {
     if value.is_empty() {
         return Err(ApiError::Validation(format!("{field} must not be empty")));
     }

@@ -905,3 +905,17 @@
 .diagnostics-report { white-space: pre-wrap; font-family: var(--font-mono); font-size: 11px;
   color: var(--text-secondary); background: var(--inset); border-radius: 6px; padding: 10px;
   margin: 0 0 8px; max-height: 260px; overflow: auto; }
+
+/* Syncing the user's own snippets */
+.personal-sync-head { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.personal-sync-state { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.personal-sync-state[data-tone="ok"] { color: var(--success); }
+.personal-sync-state[data-tone="error"] { color: var(--danger); }
+.secret-row { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+.secret-row code {
+  flex: 1; min-width: 0; padding: 8px 10px; font-family: var(--font-mono); font-size: 12px;
+  color: var(--text); background: var(--inset); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); overflow-wrap: anywhere; user-select: all;
+}
+.device-steps { margin: 8px 0; padding-left: 20px; font-size: 13px; color: var(--text-secondary); }
+.device-steps li + li { margin-top: 12px; }

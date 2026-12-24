@@ -100,14 +100,16 @@ resource "aws_iam_role" "lambda" {
   assume_role_policy = data.aws_iam_policy_document.assume.json
 }
 
-# Least privilege: exactly the four DynamoDB actions the server issues, on its table + GSI only.
+# Least privilege: exactly the DynamoDB actions the server issues, on its table + GSI only.
 data "aws_iam_policy_document" "dynamo" {
   statement {
     actions = [
       "dynamodb:GetItem",
       "dynamodb:PutItem",
       "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
       "dynamodb:Query",
+      "dynamodb:Scan",
     ]
     resources = [
       aws_dynamodb_table.records.arn,

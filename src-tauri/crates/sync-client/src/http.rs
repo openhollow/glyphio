@@ -2,7 +2,9 @@
 //! so a file/S3/WebDAV backend later is a new impl here, never an engine change.
 
 use async_trait::async_trait;
-use sync_proto::{Changes, Me, Members, Push, PushAck};
+use sync_proto::{
+    Changes, Me, Members, PersonalAck, PersonalChanges, PersonalInfo, PersonalPush, Push, PushAck,
+};
 
 use crate::{Result, SyncError};
 
@@ -27,6 +29,35 @@ pub trait SyncProvider: Send + Sync {
     async fn leave_team(&self, _bearer: &str, _team: &str) -> Result<()> {
         Err(SyncError::Other("this backend does not support leaving teams".into()))
     }
+
+    /// Which server this is, for tying personal sync to it.
+    fn endpoint(&self) -> String {
+        String::new()
+    }
+
+    // Encrypted personal sync. Only called when `me` says the backend offers it.
+
+    async fn personal_start(&self, _bearer: &str, _key_id: &str) -> Result<PersonalInfo> {
+        Err(no_personal())
+    }
+    async fn personal_changes(
+        &self,
+        _bearer: &str,
+        _key_id: &str,
+        _since: u64,
+    ) -> Result<PersonalChanges> {
+        Err(no_personal())
+    }
+    async fn personal_push(&self, _bearer: &str, _batch: &PersonalPush) -> Result<PersonalAck> {
+        Err(no_personal())
+    }
+    async fn personal_erase(&self, _bearer: &str) -> Result<()> {
+        Err(no_personal())
+    }
+}
+
+fn no_personal() -> SyncError {
+    SyncError::Other("this server does not offer syncing your own snippets".into())
 }
 
 /// HTTPS implementation of the v1 wire protocol (`docs/SYNC-PROTOCOL.md`).
@@ -142,6 +173,65 @@ impl SyncProvider for HttpSync {
         let resp = self
             .client
             .delete(self.url(&format!("v1/teams/{}/membership", urlencode(team)))?)
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .map_err(|e| SyncError::Network(e.to_string()))?;
+        Self::handle::<serde_json::Value>(resp).await.map(|_| ())
+    }
+
+    fn endpoint(&self) -> String {
+        self.base.to_string()
+    }
+
+    async fn personal_start(&self, bearer: &str, key_id: &str) -> Result<PersonalInfo> {
+        let resp = self
+            .client
+            .put(self.url("v1/personal/key")?)
+            .bearer_auth(bearer)
+            .json(&sync_proto::PersonalKey { key_id: key_id.into() })
+            .send()
+            .await
+            .map_err(|e| SyncError::Network(e.to_string()))?;
+        Self::handle(resp).await
+    }
+
+    async fn personal_changes(
+        &self,
+        bearer: &str,
+        key_id: &str,
+        since: u64,
+    ) -> Result<PersonalChanges> {
+        let mut url = self.url("v1/personal/changes")?;
+        url.query_pairs_mut()
+            .append_pair("keyId", key_id)
+            .append_pair("since", &since.to_string());
+        let resp = self
+            .client
+            .get(url)
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .map_err(|e| SyncError::Network(e.to_string()))?;
+        Self::handle(resp).await
+    }
+
+    async fn personal_push(&self, bearer: &str, batch: &PersonalPush) -> Result<PersonalAck> {
+        let resp = self
+            .client
+            .post(self.url("v1/personal/changes")?)
+            .bearer_auth(bearer)
+            .json(batch)
+            .send()
+            .await
+            .map_err(|e| SyncError::Network(e.to_string()))?;
+        Self::handle(resp).await
+    }
+
+    async fn personal_erase(&self, bearer: &str) -> Result<()> {
+        let resp = self
+            .client
+            .delete(self.url("v1/personal")?)
             .bearer_auth(bearer)
             .send()
             .await

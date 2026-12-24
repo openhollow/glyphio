@@ -18,6 +18,10 @@ pub enum ApiError {
     Denied,
     #[error("{0}")]
     Validation(String),
+    #[error("not found")]
+    NotFound,
+    #[error("conflict")]
+    Conflict(String),
     #[error("rate limit exceeded")]
     RateLimited { retry_after_secs: u64 },
     #[error("storage error")]
@@ -37,6 +41,8 @@ impl ApiError {
             ApiError::Archived => StatusCode::FORBIDDEN,
             ApiError::Denied => StatusCode::FORBIDDEN,
             ApiError::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            ApiError::NotFound => StatusCode::NOT_FOUND,
+            ApiError::Conflict(_) => StatusCode::CONFLICT,
             ApiError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             ApiError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -57,7 +63,7 @@ impl IntoResponse for ApiError {
             },
             status: status.as_u16(),
             detail: match &self {
-                ApiError::Validation(d) => Some(d.clone()),
+                ApiError::Validation(d) | ApiError::Conflict(d) => Some(d.clone()),
                 ApiError::Archived => Some("team archived".into()),
                 _ => None,
             },

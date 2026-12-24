@@ -174,6 +174,11 @@ pub trait InputInjector: Send + Sync {
 
 pub trait Pasteboard: Send + Sync {
     fn change_counter(&self) -> i64;
+    /// The counter once a write this app has just made is in it. The same number, except where
+    /// a write returns before the system has taken it.
+    fn counter_after_own_write(&self) -> i64 {
+        self.change_counter()
+    }
     fn is_concealed(&self) -> bool;
     /// Replace the clipboard with an image: the PNG itself plus a format older apps paste
     /// (TIFF on macOS).

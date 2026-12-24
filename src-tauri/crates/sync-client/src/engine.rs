@@ -9,16 +9,22 @@
 //!
 //! Scope enforcement lives here: only teams in the server-attested identity (`/v1/me`) are
 //! synced, and only records the store reports as dirty *for those teams* are serialized.
+//!
+//! The user's own snippets take a separate path, [`SyncEngine::sync_personal`], which does
+//! nothing until they turn it on and seals every record with a key the server never sees.
 
 use std::sync::{Arc, Mutex};
 
-use snippet_store::{ChangeOrigin, Group, Snippet, SnippetStore};
-use sync_proto::{limits, GroupRec, Me, OutcomeStatus, Push, SnippetRec};
+use snippet_store::{ChangeOrigin, Group, PersonalBinding, Snippet, SnippetStore};
+use sync_proto::{
+    limits, GroupRec, Me, OutcomeStatus, PersonalPush, Push, SealedRec, SnippetRec,
+};
 use tokio::sync::mpsc;
 
 use crate::auth::AuthProvider;
 use crate::http::SyncProvider;
-use crate::{Result, SyncError, SyncStatus};
+use crate::personal::{KeyStore, PersonalKey, PersonalRecord};
+use crate::{PersonalState, PersonalStatus, Result, SyncError, SyncStatus};
 
 /// Debounce window after a local edit before pushing (collects bursts of edits).
 const DEBOUNCE_MS: u64 = 2_000;
@@ -30,6 +36,9 @@ pub struct SyncEngine {
     store: Arc<SnippetStore>,
     provider: Box<dyn SyncProvider>,
     auth: Box<dyn AuthProvider>,
+    keys: Box<dyn KeyStore>,
+    /// Held for a whole cycle, and while personal sync is turned on or off.
+    cycle: tokio::sync::Mutex<()>,
     status: Mutex<SyncStatus>,
     on_status: Box<dyn Fn(&SyncStatus) + Send + Sync>,
     kick_rx: Mutex<Option<mpsc::UnboundedReceiver<()>>>,
@@ -44,15 +53,23 @@ impl SyncEngine {
         store: Arc<SnippetStore>,
         provider: Box<dyn SyncProvider>,
         auth: Box<dyn AuthProvider>,
+        keys: Box<dyn KeyStore>,
         interval: std::time::Duration,
         on_status: Box<dyn Fn(&SyncStatus) + Send + Sync>,
     ) -> Arc<Self> {
         let (kick_tx, kick_rx) = mpsc::unbounded_channel();
+        let bound = matches!(store.personal_binding(), Ok(Some(_)));
+        let personal = PersonalStatus {
+            state: if bound { PersonalState::On } else { PersonalState::Off },
+            ..Default::default()
+        };
         let engine = Arc::new(Self {
             store: store.clone(),
             provider,
             auth,
-            status: Mutex::new(SyncStatus { state: "idle".into(), ..Default::default() }),
+            keys,
+            cycle: tokio::sync::Mutex::new(()),
+            status: Mutex::new(SyncStatus { state: "idle".into(), personal, ..Default::default() }),
             on_status,
             kick_rx: Mutex::new(Some(kick_rx)),
             kick_tx: kick_tx.clone(),
@@ -142,6 +159,12 @@ impl SyncEngine {
             while kick_rx.try_recv().is_ok() {}
 
             match self.sync_once().await {
+                // Teams are fine but the user's own snippets aren't: retry like any failure.
+                Ok(()) if self.status().personal.state == PersonalState::Error => {
+                    tokio::time::sleep(std::time::Duration::from_secs(backoff)).await;
+                    backoff = (backoff * 2).min(BACKOFF_MAX_SECS);
+                    self.kick();
+                }
                 Ok(()) => backoff = BACKOFF_MIN_SECS,
                 Err(SyncError::SignedOut) | Err(SyncError::Unauthorized) => {
                     self.set_status(|s| {
@@ -167,6 +190,7 @@ impl SyncEngine {
 
     /// One full reconcile cycle across all of the identity's teams.
     pub async fn sync_once(&self) -> Result<()> {
+        let _cycle = self.cycle.lock().await;
         self.set_status(|s| {
             s.state = "syncing".into();
             s.error = None;
@@ -176,6 +200,22 @@ impl SyncEngine {
         // The server derives identity + team membership from the validated credential; the
         // client never decides its own authorization.
         let me: Me = self.provider.me(&bearer).await?;
+
+        // Before the teams, so that trouble with one of them doesn't hold it up. Its own trouble
+        // is reported beside it and doesn't hold up the teams either.
+        let personal = match self.sync_personal(&bearer, &me).await {
+            Ok(p) => p,
+            Err(SyncError::Unauthorized) => return Err(SyncError::Unauthorized),
+            Err(e) => {
+                log::warn!("personal sync failed: {e}");
+                PersonalStatus {
+                    state: PersonalState::Error,
+                    error: Some(e.to_string()),
+                    ..Default::default()
+                }
+            }
+        };
+        self.set_status(|s| s.personal = personal);
 
         for team in &me.teams {
             self.pull_team(&bearer, team).await?;
@@ -191,6 +231,223 @@ impl SyncEngine {
         });
         Ok(())
     }
+
+    // ---- the user's own snippets -------------------------------------------------
+
+    /// Reconcile the user's own snippets with their encrypted copy on the server. Does nothing
+    /// unless this device was set up for exactly this server, account and key.
+    async fn sync_personal(&self, bearer: &str, me: &Me) -> Result<PersonalStatus> {
+        let paused = |state| Ok(PersonalStatus { state, ..Default::default() });
+        let Some(binding) = self.store.personal_binding()? else {
+            return paused(PersonalState::Off);
+        };
+        if binding.backend != self.provider.endpoint() || binding.sub != me.sub {
+            return paused(PersonalState::OtherAccount);
+        }
+        let Some(info) = &me.personal else {
+            return paused(PersonalState::Unsupported);
+        };
+        // Never start the store again from here: if it was erased, that was a decision made on
+        // another device, and uploading everything once more would undo it.
+        if info.key_id.as_ref() != Some(&binding.key_id) {
+            return paused(PersonalState::Reset);
+        }
+        let Some(key) = self.keys.load()?.filter(|k| k.id() == binding.key_id) else {
+            return paused(PersonalState::NeedsKey);
+        };
+
+        let mut unreadable = self.pull_personal(bearer, &key).await?;
+        let too_large = self.push_personal(bearer, &key, info.max_sealed).await?;
+        unreadable += self.pull_personal(bearer, &key).await?;
+        Ok(PersonalStatus { state: PersonalState::On, error: None, too_large, unreadable })
+    }
+
+    async fn pull_personal(&self, bearer: &str, key: &PersonalKey) -> Result<usize> {
+        let key_id = key.id();
+        let mut unreadable = 0;
+        loop {
+            let since = self.store.personal_cursor()?;
+            let page = self.provider.personal_changes(bearer, &key_id, since).await?;
+            for rec in &page.records {
+                if !self.apply_personal(key, rec)? {
+                    log::warn!("personal sync: record {} could not be read", rec.id);
+                    unreadable += 1;
+                }
+            }
+            self.store.set_personal_cursor(page.next_cursor)?;
+            if !page.more {
+                return Ok(unreadable);
+            }
+        }
+    }
+
+    /// Returns whether the record could be read.
+    fn apply_personal(&self, key: &PersonalKey, rec: &SealedRec) -> Result<bool> {
+        match key.open(rec) {
+            Some(PersonalRecord::Snippet(s)) => {
+                self.store.apply_personal_snippet(&defanged(s))?;
+            }
+            Some(PersonalRecord::Group(g)) => {
+                self.store.apply_personal_group(&g)?;
+            }
+            Some(PersonalRecord::Moved) => {}
+            None => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Returns how many records were too large to send.
+    async fn push_personal(
+        &self,
+        bearer: &str,
+        key: &PersonalKey,
+        max_sealed: usize,
+    ) -> Result<usize> {
+        let mut too_large = 0;
+        let mut batch = PersonalPush { key_id: key.id(), records: Vec::new() };
+        let mut bytes = 0;
+        // One pass over what is dirty now. Whatever is edited meanwhile starts another cycle.
+        for change in self.store.dirty_personal()? {
+            let rec = key.seal(&change)?;
+            if rec.sealed.len() > max_sealed {
+                too_large += 1;
+                continue;
+            }
+            let full = bytes + rec.sealed.len() > limits::PERSONAL_PAGE_BYTES
+                || batch.records.len() >= limits::DEFAULT_PAGE;
+            if full && !batch.records.is_empty() {
+                self.send_personal(bearer, key, &batch).await?;
+                batch.records.clear();
+                bytes = 0;
+            }
+            bytes += rec.sealed.len();
+            batch.records.push(rec);
+        }
+        if !batch.records.is_empty() {
+            self.send_personal(bearer, key, &batch).await?;
+        }
+        Ok(too_large)
+    }
+
+    async fn send_personal(
+        &self,
+        bearer: &str,
+        key: &PersonalKey,
+        batch: &PersonalPush,
+    ) -> Result<()> {
+        let ack = self.provider.personal_push(bearer, batch).await?;
+        for o in &ack.records {
+            let Some(sent) = batch.records.iter().find(|r| r.id == o.id) else { continue };
+            // Both sides hold the same edit when it was accepted, or when the server already had
+            // exactly this one. Otherwise the server's is newer and replaces ours.
+            match (&o.status, &o.server_record) {
+                (OutcomeStatus::Superseded, Some(rec))
+                    if (&rec.updated_at, rec.version) != (&sent.updated_at, sent.version) =>
+                {
+                    self.apply_personal(key, rec)?;
+                }
+                _ => self.store.mark_personal_pushed(&sent.id, sent.version)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Start syncing the user's own snippets, from their first device. Returns the new key for
+    /// them to enter on the others.
+    pub async fn personal_create(&self) -> Result<String> {
+        let key = PersonalKey::generate();
+        self.personal_enable(&key, true).await?;
+        Ok(key.display())
+    }
+
+    /// Start over with a new key when the old one is lost: the server's copy, which nobody can
+    /// read any more, is deleted, and devices that used it pause.
+    pub async fn personal_start_over(&self) -> Result<String> {
+        let bearer = self.auth.bearer().await?;
+        self.provider.personal_erase(&bearer).await?;
+        self.personal_create().await
+    }
+
+    /// Join this device to the ones already syncing, with the key from one of them.
+    pub async fn personal_join(&self, typed: &str) -> Result<()> {
+        self.personal_enable(&PersonalKey::parse(typed)?, false).await
+    }
+
+    async fn personal_enable(&self, key: &PersonalKey, create: bool) -> Result<()> {
+        let _cycle = self.cycle.lock().await;
+        let bearer = self.auth.bearer().await?;
+        let me = self.provider.me(&bearer).await?;
+        let Some(info) = &me.personal else {
+            return Err(SyncError::Other(
+                "This server doesn't offer syncing your own snippets. Its operator may need to update it.".into(),
+            ));
+        };
+        let key_id = key.id();
+        match (&info.key_id, create) {
+            (Some(_), true) => {
+                return Err(SyncError::Other(
+                    "Another of your devices already syncs with this account. Enter its sync key instead.".into(),
+                ))
+            }
+            (None, false) => {
+                return Err(SyncError::Other(
+                    "None of your devices syncs with this account yet. Turn it on here without a key.".into(),
+                ))
+            }
+            (Some(theirs), false) if *theirs != key_id => {
+                return Err(SyncError::Other(
+                    "That isn't the key your other devices use. Check it for a mistyped character.".into(),
+                ))
+            }
+            _ => {}
+        }
+        // The key is safe on this device before anything is sealed with it.
+        self.keys.save(key)?;
+        if create {
+            self.provider.personal_start(&bearer, &key_id).await?;
+        }
+        self.store.bind_personal(&PersonalBinding {
+            backend: self.provider.endpoint(),
+            sub: me.sub.clone(),
+            key_id,
+        })?;
+        self.set_status(|s| {
+            s.identity = Some(me.clone());
+            s.personal = PersonalStatus { state: PersonalState::On, ..Default::default() };
+        });
+        self.kick();
+        Ok(())
+    }
+
+    /// Stop on this device. With `erase`, also delete the server's copy, which stops it on every
+    /// device. Snippets stay on all of them.
+    pub async fn personal_disable(&self, erase: bool) -> Result<()> {
+        let _cycle = self.cycle.lock().await;
+        if erase {
+            let bearer = self.auth.bearer().await?;
+            // The server's copy belongs to whoever is signed in now. Only erase the one this
+            // device was set up for.
+            let me = self.provider.me(&bearer).await?;
+            let bound = self.store.personal_binding()?;
+            if bound.is_none_or(|b| b.backend != self.provider.endpoint() || b.sub != me.sub) {
+                return Err(SyncError::Other(
+                    "Sign in to the account these snippets sync with to delete its copy.".into(),
+                ));
+            }
+            self.provider.personal_erase(&bearer).await?;
+        }
+        self.store.unbind_personal()?;
+        self.keys.delete();
+        self.set_status(|s| s.personal = PersonalStatus::default());
+        Ok(())
+    }
+
+    /// The key, to show the user so they can add a device.
+    pub fn personal_key(&self) -> Result<Option<String>> {
+        Ok(self.keys.load()?.map(|k| k.display()))
+    }
+
+    // ---- teams -------------------------------------------------------------------
 
     async fn pull_team(&self, bearer: &str, team: &str) -> Result<()> {
         loop {
@@ -213,7 +470,7 @@ impl SyncEngine {
     async fn push_team(&self, bearer: &str, team: &str) -> Result<()> {
         loop {
             // HARD SCOPE RULE: these queries are the only reads feeding the wire, and they
-            // select `team = ?` records exclusively — personal snippets cannot leave the device.
+            // select `team = ?` records exclusively — personal snippets cannot leave this way.
             // On top of that, executable content (command kind / shell/script variables) is
             // excluded here — it must never reach teammates, whatever the server does.
             let snippets: Vec<Snippet> = self
@@ -338,6 +595,19 @@ fn snippet_from_rec(r: &SnippetRec) -> Snippet {
     }
 }
 
+/// The same quarantine for a personal record. Devices never send executable content, so one that
+/// arrives was made by something else holding the key.
+fn defanged(mut s: Snippet) -> Snippet {
+    if s.kind == "command" || snippet_store::has_exec_vars(&s.variables) {
+        s.variables = None;
+        s.enabled = false;
+        if s.kind == "command" {
+            s.kind = "text".into();
+        }
+    }
+    s
+}
+
 fn group_to_rec(g: &Group) -> GroupRec {
     GroupRec {
         id: g.id.clone(),
@@ -379,6 +649,10 @@ mod tests {
         seq: u64,
         snippets: HashMap<String, (u64, SnippetRec)>,
         groups: HashMap<String, (u64, GroupRec)>,
+        key_id: Option<String>,
+        personal: Vec<SealedRec>,
+        /// Teams answer with an error while set.
+        teams_down: bool,
     }
 
     #[async_trait::async_trait]
@@ -390,10 +664,17 @@ mod tests {
                 teams: vec!["sec".into()],
                 roles: Default::default(),
                 policy: None,
+                personal: Some(sync_proto::PersonalInfo {
+                    key_id: self.state.lock().unwrap().key_id.clone(),
+                    max_sealed: 10_000,
+                }),
             })
         }
         async fn changes(&self, _b: &str, team: &str, since: u64, _l: usize) -> Result<sync_proto::Changes> {
             let st = self.state.lock().unwrap();
+            if st.teams_down {
+                return Err(SyncError::Server { status: 500, detail: "down".into() });
+            }
             let snippets = st
                 .snippets
                 .values()
@@ -445,6 +726,68 @@ mod tests {
             ack.cursor = st.seq;
             Ok(ack)
         }
+        // The personal log is append-only here: a record's place in it is its sequence.
+        async fn personal_start(&self, _b: &str, key_id: &str) -> Result<sync_proto::PersonalInfo> {
+            self.state.lock().unwrap().key_id = Some(key_id.into());
+            Ok(sync_proto::PersonalInfo { key_id: Some(key_id.into()), max_sealed: 10_000 })
+        }
+        async fn personal_changes(
+            &self,
+            _b: &str,
+            _k: &str,
+            since: u64,
+        ) -> Result<sync_proto::PersonalChanges> {
+            let st = self.state.lock().unwrap();
+            let next = (since as usize + 2).min(st.personal.len());
+            Ok(sync_proto::PersonalChanges {
+                records: st.personal[since as usize..next].to_vec(),
+                next_cursor: next as u64,
+                more: next < st.personal.len(),
+            })
+        }
+        async fn personal_push(&self, _b: &str, p: &PersonalPush) -> Result<sync_proto::PersonalAck> {
+            let mut st = self.state.lock().unwrap();
+            let mut records = Vec::new();
+            for rec in &p.records {
+                let held = st.personal.iter().rev().find(|h| h.id == rec.id).cloned().filter(|h| {
+                    !sync_proto::lww_wins(&rec.updated_at, rec.version, &h.updated_at, h.version)
+                });
+                if held.is_none() {
+                    st.personal.push(rec.clone());
+                }
+                records.push(sync_proto::PushOutcome {
+                    id: rec.id.clone(),
+                    status: if held.is_none() {
+                        OutcomeStatus::Accepted
+                    } else {
+                        OutcomeStatus::Superseded
+                    },
+                    server_record: held,
+                });
+            }
+            Ok(sync_proto::PersonalAck { records })
+        }
+        async fn personal_erase(&self, _b: &str) -> Result<()> {
+            let mut st = self.state.lock().unwrap();
+            st.key_id = None;
+            st.personal.clear();
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct MemoryKeys(StdMutex<Option<PersonalKey>>);
+    impl KeyStore for MemoryKeys {
+        fn load(&self) -> Result<Option<PersonalKey>> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn save(&self, key: &PersonalKey) -> Result<()> {
+            *self.0.lock().unwrap() = Some(key.clone());
+            Ok(())
+        }
+        fn delete(&self) {
+            *self.0.lock().unwrap() = None;
+        }
     }
 
     struct NoAuth;
@@ -472,11 +815,24 @@ mod tests {
             async fn push(&self, b: &str, t: &str, p: &Push) -> Result<sync_proto::PushAck> {
                 self.0.push(b, t, p).await
             }
+            async fn personal_start(&self, b: &str, k: &str) -> Result<sync_proto::PersonalInfo> {
+                self.0.personal_start(b, k).await
+            }
+            async fn personal_changes(&self, b: &str, k: &str, s: u64) -> Result<sync_proto::PersonalChanges> {
+                self.0.personal_changes(b, k, s).await
+            }
+            async fn personal_push(&self, b: &str, p: &PersonalPush) -> Result<sync_proto::PersonalAck> {
+                self.0.personal_push(b, p).await
+            }
+            async fn personal_erase(&self, b: &str) -> Result<()> {
+                self.0.personal_erase(b).await
+            }
         }
         SyncEngine::new(
             store,
             Box::new(Shared(server)),
             Box::new(NoAuth),
+            Box::new(MemoryKeys::default()),
             std::time::Duration::from_secs(3600),
             Box::new(|_| {}),
         )
@@ -626,5 +982,284 @@ mod tests {
         let evil = b.get("evil").unwrap().expect("record applied (quarantined)");
         assert!(evil.variables.is_none(), "script var must be stripped");
         assert!(!evil.enabled, "quarantined record must arrive disabled");
+    }
+
+    // ---- personal sync ---------------------------------------------------------
+
+    fn snip(store: &SnippetStore, trigger: &str, text: &str) -> Snippet {
+        store
+            .create(snippet_store::NewSnippet {
+                trigger: trigger.into(),
+                replacement: text.into(),
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
+    fn edit(store: &SnippetStore, s: &Snippet, text: &str) {
+        std::thread::sleep(std::time::Duration::from_millis(3)); // a later timestamp
+        store
+            .update(&s.id, snippet_store::SnippetUpdate {
+                trigger: s.trigger.clone(),
+                replacement: text.into(),
+                group_id: s.group_id.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    fn texts(store: &SnippetStore) -> Vec<String> {
+        let mut t: Vec<_> =
+            store.list().unwrap().iter().map(|s| format!("{}={}", s.trigger, s.replacement)).collect();
+        t.sort();
+        t
+    }
+
+    struct Device {
+        store: Arc<SnippetStore>,
+        engine: Arc<SyncEngine>,
+    }
+
+    fn device(server: &Arc<FakeServer>) -> Device {
+        let store = Arc::new(SnippetStore::open_in_memory().unwrap());
+        let engine = engine_for(store.clone(), server.clone());
+        Device { store, engine }
+    }
+
+    impl Device {
+        async fn sync(&self) -> PersonalStatus {
+            self.engine.sync_once().await.unwrap();
+            self.engine.status().personal
+        }
+    }
+
+    /// Edits, deletions and groups travel between two devices, conflicts settle on the later
+    /// edit, and the server never holds anything readable.
+    #[tokio::test]
+    async fn personal_snippets_follow_the_user_encrypted() {
+        let server = Arc::new(FakeServer::default());
+        let (a, b) = (device(&server), device(&server));
+        let addr = snip(&a.store, ":addr", "12 Sample Street");
+        let group = a.store.create_group(snippet_store::NewGroup { name: "Home".into() }).unwrap();
+        let mut sig = snip(&a.store, ":sig", "Kind regards");
+        sig.group_id = Some(group.id.clone());
+        edit(&a.store, &sig, "Best wishes");
+        let gone = snip(&a.store, ":gone", "x");
+        a.store.soft_delete(&gone.id).unwrap();
+
+        // Off: a cycle sends nothing.
+        assert_eq!(a.sync().await.state, PersonalState::Off);
+        assert!(server.state.lock().unwrap().personal.is_empty());
+
+        let key = a.engine.personal_create().await.unwrap();
+        assert_eq!(a.sync().await.state, PersonalState::On);
+        {
+            let st = server.state.lock().unwrap();
+            assert_eq!(st.personal.len(), 3, "the never-synced deletion isn't sent");
+            let wire = serde_json::to_string(&st.personal).unwrap();
+            for secret in ["addr", "Sample", "Home", "wishes", "snippet"] {
+                assert!(!wire.contains(secret), "{secret} is readable");
+            }
+        }
+
+        assert!(b.engine.personal_create().await.is_err(), "there is a key already");
+        assert!(b.engine.personal_join(&PersonalKey::generate().display()).await.is_err());
+        assert_eq!(b.store.personal_binding().unwrap(), None);
+        b.engine.personal_join(&key).await.unwrap();
+        b.sync().await;
+        assert_eq!(texts(&b.store), [":addr=12 Sample Street", ":sig=Best wishes"]);
+        assert_eq!(b.store.list_groups().unwrap()[0].name, "Home");
+
+        // Both edit. The later edit wins on both.
+        edit(&a.store, &addr, "from A");
+        edit(&b.store, &addr, "from B");
+        b.sync().await;
+        a.sync().await;
+        b.sync().await;
+        assert_eq!(texts(&a.store), texts(&b.store));
+        assert!(texts(&a.store).contains(&":addr=from B".to_string()));
+
+        b.store.soft_delete(&addr.id).unwrap();
+        b.sync().await;
+        a.sync().await;
+        assert_eq!(texts(&a.store), [":sig=Best wishes"]);
+
+        // Settled: nothing more to send.
+        let sent = server.state.lock().unwrap().personal.len();
+        a.sync().await;
+        b.sync().await;
+        assert_eq!(server.state.lock().unwrap().personal.len(), sent);
+    }
+
+    /// Two devices filled from the same export don't end up with everything twice.
+    #[tokio::test]
+    async fn joining_with_the_same_snippets_makes_no_duplicates() {
+        let server = Arc::new(FakeServer::default());
+        let (a, b) = (device(&server), device(&server));
+        for d in [&a, &b] {
+            let g = d.store.create_group(snippet_store::NewGroup { name: "Work".into() }).unwrap();
+            let mut s = snip(&d.store, ":same", "same");
+            s.group_id = Some(g.id);
+            edit(&d.store, &s, "same");
+        }
+        snip(&b.store, ":same", "but different");
+        let key = a.engine.personal_create().await.unwrap();
+        a.sync().await;
+        b.engine.personal_join(&key).await.unwrap();
+        b.sync().await;
+        a.sync().await;
+        for d in [&a, &b] {
+            assert_eq!(texts(&d.store), [":same=but different", ":same=same"]);
+            let groups = d.store.list_groups().unwrap();
+            assert_eq!(groups.len(), 1);
+            let same = d.store.list().unwrap().into_iter().find(|s| s.replacement == "same").unwrap();
+            assert_eq!(same.group_id.as_ref(), Some(&groups[0].id));
+        }
+    }
+
+    /// Changes made while a device had it turned off, a deletion included, still arrive.
+    #[tokio::test]
+    async fn turning_it_off_and_on_again_catches_up() {
+        let server = Arc::new(FakeServer::default());
+        let (a, b) = (device(&server), device(&server));
+        let one = snip(&a.store, ":one", "1");
+        let two = snip(&a.store, ":two", "2");
+        let key = a.engine.personal_create().await.unwrap();
+        a.sync().await;
+        b.engine.personal_join(&key).await.unwrap();
+        b.sync().await;
+
+        a.engine.personal_disable(false).await.unwrap();
+        assert_eq!(a.engine.personal_key().unwrap(), None);
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        a.store.soft_delete(&one.id).unwrap();
+        edit(&a.store, &two, "two");
+        assert_eq!(a.sync().await.state, PersonalState::Off);
+        b.sync().await;
+        assert_eq!(texts(&b.store), [":one=1", ":two=2"]);
+
+        a.engine.personal_join(&key).await.unwrap();
+        a.sync().await;
+        b.sync().await;
+        assert_eq!(texts(&b.store), [":two=two"]);
+        assert_eq!(texts(&a.store), [":two=two"]);
+    }
+
+    /// Erasing on one device stops the others without touching their snippets, and they don't
+    /// upload everything again.
+    #[tokio::test]
+    async fn erasing_stops_every_device_and_keeps_snippets() {
+        let server = Arc::new(FakeServer::default());
+        let (a, b) = (device(&server), device(&server));
+        snip(&a.store, ":keep", "me");
+        let key = a.engine.personal_create().await.unwrap();
+        a.sync().await;
+        b.engine.personal_join(&key).await.unwrap();
+        b.sync().await;
+        a.engine.personal_disable(true).await.unwrap();
+        assert_eq!(b.sync().await.state, PersonalState::Reset);
+        assert!(server.state.lock().unwrap().personal.is_empty());
+        // Started again with another key: still paused until that key is entered.
+        let key = a.engine.personal_create().await.unwrap();
+        a.sync().await;
+        assert_eq!(b.sync().await.state, PersonalState::Reset);
+        b.engine.personal_join(&key).await.unwrap();
+        assert_eq!(b.sync().await.state, PersonalState::On);
+        // The key is lost: B starts over, and A pauses in turn.
+        assert_ne!(b.engine.personal_start_over().await.unwrap(), key);
+        assert_eq!(b.sync().await.state, PersonalState::On);
+        assert_eq!(a.sync().await.state, PersonalState::Reset);
+        assert_eq!(server.state.lock().unwrap().personal.len(), 1);
+        assert_eq!(texts(&b.store), [":keep=me"]);
+        assert_eq!(texts(&a.store), [":keep=me"]);
+    }
+
+    /// What stays behind: commands, shell variables and oversized snippets. A snippet that is
+    /// shared with a team later goes there, and its personal copy is blanked.
+    #[tokio::test]
+    async fn personal_sync_keeps_to_its_scope() {
+        let server = Arc::new(FakeServer::default());
+        let (a, b) = (device(&server), device(&server));
+        a.store
+            .create(snippet_store::NewSnippet {
+                trigger: ":cmd".into(),
+                replacement: "date".into(),
+                kind: Some("command".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        a.store
+            .create(snippet_store::NewSnippet {
+                trigger: ":sh".into(),
+                replacement: "{{x}}".into(),
+                variables: Some(serde_json::json!([{"name":"x","type":"shell","params":{}}])),
+                ..Default::default()
+            })
+            .unwrap();
+        snip(&a.store, ":big", &"x".repeat(20_000));
+        let mut s = snip(&a.store, ":mine", "now ours");
+        let key = a.engine.personal_create().await.unwrap();
+        assert_eq!(a.sync().await.too_large, 1);
+        b.engine.personal_join(&key).await.unwrap();
+        b.sync().await;
+        assert_eq!(texts(&b.store), [":mine=now ours"]);
+
+        let g = a.store.create_group(snippet_store::NewGroup { name: "Shared".into() }).unwrap();
+        s.group_id = Some(g.id.clone());
+        edit(&a.store, &s, "now ours");
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        a.store.set_group_team(&g.id, Some("sec")).unwrap();
+        a.sync().await;
+        b.sync().await;
+        let key = PersonalKey::parse(&key).unwrap();
+        {
+            let st = server.state.lock().unwrap();
+            let last = st.personal.iter().rev().find(|r| r.id == s.id).unwrap();
+            assert!(matches!(key.open(last), Some(PersonalRecord::Moved)));
+        }
+        let on_b = b.store.get(&s.id).unwrap().unwrap();
+        assert_eq!((on_b.team.as_deref(), on_b.replacement.as_str()), (Some("sec"), "now ours"));
+
+        // And back again.
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        a.store.set_group_team(&g.id, None).unwrap();
+        a.sync().await;
+        b.sync().await;
+        assert_eq!(b.store.get(&s.id).unwrap().unwrap().team, None);
+    }
+
+    /// A signed-in stranger's account, a missing key and an unreadable record each pause or skip,
+    /// and trouble with a team doesn't hold personal sync up.
+    #[tokio::test]
+    async fn personal_sync_pauses_rather_than_guesses() {
+        let server = Arc::new(FakeServer::default());
+        let a = device(&server);
+        a.engine.personal_create().await.unwrap();
+        snip(&a.store, ":s", "x");
+        let mine = a.store.personal_binding().unwrap().unwrap();
+
+        a.store.bind_personal(&PersonalBinding { sub: "someone else".into(), ..mine.clone() }).unwrap();
+        assert_eq!(a.sync().await.state, PersonalState::OtherAccount);
+        assert!(a.engine.personal_disable(true).await.is_err(), "not theirs to erase");
+        a.store.bind_personal(&mine).unwrap();
+        let key = a.engine.keys.load().unwrap().unwrap();
+        a.engine.keys.delete();
+        assert_eq!(a.sync().await.state, PersonalState::NeedsKey);
+        assert!(server.state.lock().unwrap().personal.is_empty());
+        a.engine.keys.save(&key).unwrap();
+
+        server.state.lock().unwrap().personal.push(SealedRec {
+            id: "junk".into(),
+            updated_at: "2026-12-24T00:00:00.000Z".into(),
+            version: 1,
+            sealed: "AAAA".into(),
+        });
+        let st = a.sync().await;
+        assert_eq!((st.state, st.unreadable), (PersonalState::On, 1));
+
+        server.state.lock().unwrap().teams_down = true;
+        snip(&a.store, ":t", "y");
+        assert!(a.engine.sync_once().await.is_err());
+        assert_eq!(server.state.lock().unwrap().personal.len(), 3);
     }
 }

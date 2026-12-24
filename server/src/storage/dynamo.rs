@@ -6,6 +6,9 @@
 //!   `team` (S), `seq` (N), `updatedAt` (S), `version` (N), `body` (S: canonical wire JSON).
 //! * Counter item:  `pk = "TEAM#<team>"`, `sk = "COUNTER"`, attribute `ctr` (N). It carries
 //!   NO `team`/`seq` attributes, so it never appears in the GSI.
+//! * Personal stores (sealed, one per sub): `pk = "PERSONAL#<sub>"`, `sk = "SEAL#<id>"`, with
+//!   `team` = the pk so they sort in the GSI, plus `keyId`. `sk = "STORE"` holds the current
+//!   `keyId` and the counter `ctr`.
 //! * GSI `by-seq`:  hash `team`, range `seq` — the `changes` query.
 //!
 //! LWW without transactions: sequence numbers come from an atomic `ADD` on the counter, and
@@ -17,7 +20,8 @@ use async_trait::async_trait;
 use aws_sdk_dynamodb::types::AttributeValue;
 use aws_sdk_dynamodb::Client;
 use sync_proto::{
-    Changes, GroupRec, Member, OutcomeStatus, Push, PushAck, PushOutcome, Role, SnippetRec,
+    limits, Changes, GroupRec, Member, OutcomeStatus, PersonalChanges, PersonalPush, Push, PushAck,
+    PushOutcome, Role, SealedRec, SnippetRec,
 };
 
 use super::{Storage, StorageError};
@@ -35,6 +39,29 @@ impl DynamoStorage {
 
     fn pk(team: &str) -> AttributeValue {
         AttributeValue::S(format!("TEAM#{team}"))
+    }
+
+    fn personal_pk(sub: &str) -> AttributeValue {
+        AttributeValue::S(format!("PERSONAL#{sub}"))
+    }
+
+    async fn next_personal_seq(&self, sub: &str) -> Result<u64, StorageError> {
+        let out = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("pk", Self::personal_pk(sub))
+            .key("sk", AttributeValue::S("STORE".into()))
+            .update_expression("ADD ctr :one")
+            .expression_attribute_values(":one", AttributeValue::N("1".into()))
+            .return_values(aws_sdk_dynamodb::types::ReturnValue::UpdatedNew)
+            .send()
+            .await?;
+        out.attributes()
+            .and_then(|a| a.get("ctr"))
+            .and_then(|v| v.as_n().ok())
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| "counter update returned no value".into())
     }
 
     async fn next_seq(&self, team: &str) -> Result<u64, StorageError> {
@@ -771,5 +798,192 @@ impl Storage for DynamoStorage {
             }
         }
         Ok(entries)
+    }
+
+    /// DynamoDB items stop at 400 KB, attribute names and keys included.
+    fn max_sealed(&self) -> usize {
+        380 * 1024
+    }
+
+    async fn personal_key(&self, sub: &str) -> Result<Option<String>, StorageError> {
+        let out = self
+            .client
+            .get_item()
+            .table_name(&self.table)
+            .key("pk", Self::personal_pk(sub))
+            .key("sk", AttributeValue::S("STORE".into()))
+            .consistent_read(true)
+            .send()
+            .await?;
+        Ok(out.item().and_then(|i| i.get("keyId")).and_then(|v| v.as_s().ok()).map(String::from))
+    }
+
+    async fn personal_start(&self, sub: &str, key_id: &str) -> Result<String, StorageError> {
+        // `if_not_exists` makes two devices starting at once agree on one key.
+        let out = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .key("pk", Self::personal_pk(sub))
+            .key("sk", AttributeValue::S("STORE".into()))
+            .update_expression("SET keyId = if_not_exists(keyId, :k)")
+            .expression_attribute_values(":k", AttributeValue::S(key_id.to_string()))
+            .return_values(aws_sdk_dynamodb::types::ReturnValue::AllNew)
+            .send()
+            .await?;
+        out.attributes()
+            .and_then(|a| a.get("keyId"))
+            .and_then(|v| v.as_s().ok())
+            .map(String::from)
+            .ok_or_else(|| "personal store has no key".into())
+    }
+
+    async fn personal_changes(
+        &self,
+        sub: &str,
+        key_id: &str,
+        since: u64,
+    ) -> Result<Option<PersonalChanges>, StorageError> {
+        if self.personal_key(sub).await?.as_deref() != Some(key_id) {
+            return Ok(None);
+        }
+        // DynamoDB ends a page at 1 MB by itself.
+        let out = self
+            .client
+            .query()
+            .table_name(&self.table)
+            .index_name("by-seq")
+            .key_condition_expression("#t = :pk AND #s > :since")
+            .expression_attribute_names("#t", "team")
+            .expression_attribute_names("#s", "seq")
+            .expression_attribute_values(":pk", Self::personal_pk(sub))
+            .expression_attribute_values(":since", AttributeValue::N(since.to_string()))
+            .limit(limits::MAX_PAGE as i32)
+            .send()
+            .await?;
+        let mut page = PersonalChanges {
+            records: vec![],
+            next_cursor: since,
+            more: out.last_evaluated_key().is_some(),
+        };
+        for item in out.items() {
+            let text = |k: &str| item.get(k).and_then(|v| v.as_s().ok()).cloned();
+            let seq: u64 = item
+                .get("seq")
+                .and_then(|v| v.as_n().ok())
+                .and_then(|s| s.parse().ok())
+                .ok_or("item missing seq")?;
+            page.next_cursor = page.next_cursor.max(seq);
+            // A write that raced an erase can leave a record of the old key behind.
+            if text("keyId").as_deref() == Some(key_id) {
+                page.records.push(serde_json::from_str(&text("body").ok_or("item missing body")?)?);
+            }
+        }
+        Ok(Some(page))
+    }
+
+    async fn personal_merge(
+        &self,
+        sub: &str,
+        batch: &PersonalPush,
+    ) -> Result<Option<Vec<PushOutcome<SealedRec>>>, StorageError> {
+        if self.personal_key(sub).await?.as_ref() != Some(&batch.key_id) {
+            return Ok(None);
+        }
+        let mut out = Vec::with_capacity(batch.records.len());
+        for rec in &batch.records {
+            let seq = self.next_personal_seq(sub).await?;
+            let sk = AttributeValue::S(format!("SEAL#{}", rec.id));
+            let put = self
+                .client
+                .put_item()
+                .table_name(&self.table)
+                .item("pk", Self::personal_pk(sub))
+                .item("sk", sk.clone())
+                .item("team", Self::personal_pk(sub))
+                .item("seq", AttributeValue::N(seq.to_string()))
+                .item("keyId", AttributeValue::S(batch.key_id.clone()))
+                .item("updatedAt", AttributeValue::S(rec.updated_at.clone()))
+                .item("version", AttributeValue::N(rec.version.to_string()))
+                .item("body", AttributeValue::S(serde_json::to_string(rec)?))
+                .condition_expression(
+                    "attribute_not_exists(pk) OR keyId <> :k OR updatedAt < :u \
+                     OR (updatedAt = :u AND version < :v)",
+                )
+                .expression_attribute_values(":k", AttributeValue::S(batch.key_id.clone()))
+                .expression_attribute_values(":u", AttributeValue::S(rec.updated_at.clone()))
+                .expression_attribute_values(":v", AttributeValue::N(rec.version.to_string()))
+                .send()
+                .await;
+            let server_record = match put {
+                Ok(_) => None,
+                Err(sdk) if is_conditional_failure(&sdk) => {
+                    let held = self
+                        .client
+                        .get_item()
+                        .table_name(&self.table)
+                        .key("pk", Self::personal_pk(sub))
+                        .key("sk", sk)
+                        .consistent_read(true)
+                        .send()
+                        .await?;
+                    let body = held
+                        .item()
+                        .and_then(|i| i.get("body"))
+                        .and_then(|v| v.as_s().ok())
+                        .ok_or("record vanished")?;
+                    Some(serde_json::from_str(body)?)
+                }
+                Err(e) => return Err(e.into()),
+            };
+            out.push(PushOutcome {
+                id: rec.id.clone(),
+                status: match server_record {
+                    None => OutcomeStatus::Accepted,
+                    Some(_) => OutcomeStatus::Superseded,
+                },
+                server_record,
+            });
+        }
+        Ok(Some(out))
+    }
+
+    async fn personal_erase(&self, sub: &str) -> Result<(), StorageError> {
+        // The key goes first, so that devices stop writing while the records are deleted.
+        self.client
+            .update_item()
+            .table_name(&self.table)
+            .key("pk", Self::personal_pk(sub))
+            .key("sk", AttributeValue::S("STORE".into()))
+            .update_expression("REMOVE keyId")
+            .send()
+            .await?;
+        let mut start = None;
+        loop {
+            let out = self
+                .client
+                .query()
+                .table_name(&self.table)
+                .key_condition_expression("pk = :pk AND begins_with(sk, :seal)")
+                .expression_attribute_values(":pk", Self::personal_pk(sub))
+                .expression_attribute_values(":seal", AttributeValue::S("SEAL#".into()))
+                .projection_expression("sk")
+                .set_exclusive_start_key(start)
+                .send()
+                .await?;
+            for sk in out.items().iter().filter_map(|i| i.get("sk")) {
+                self.client
+                    .delete_item()
+                    .table_name(&self.table)
+                    .key("pk", Self::personal_pk(sub))
+                    .key("sk", sk.clone())
+                    .send()
+                    .await?;
+            }
+            match out.last_evaluated_key() {
+                Some(key) if !key.is_empty() => start = Some(key.clone()),
+                _ => return Ok(()),
+            }
+        }
     }
 }

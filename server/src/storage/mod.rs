@@ -3,7 +3,10 @@
 //! tracking, and per-team role rows (RBAC).
 
 use async_trait::async_trait;
-use sync_proto::{Changes, Member, Push, PushAck, Role, SnippetRec};
+use sync_proto::{
+    Changes, Member, PersonalChanges, PersonalPush, Push, PushAck, PushOutcome, Role, SealedRec,
+    SnippetRec,
+};
 
 pub mod dynamo;
 pub mod sqlite;
@@ -159,6 +162,38 @@ pub trait Storage: Send + Sync {
 
     /// The team's group records (for the dashboard's group list).
     async fn groups(&self, team: &str) -> Result<Vec<sync_proto::GroupRec>, StorageError>;
+
+    // ---- encrypted personal stores, one per sub --------------------------------
+    // Kept apart from team records: a `sub` must never be reachable as a team name.
+
+    /// Largest `sealed` value one record may hold.
+    fn max_sealed(&self) -> usize {
+        sync_proto::limits::MAX_SEALED
+    }
+
+    /// The key id the store was started with, if it was.
+    async fn personal_key(&self, sub: &str) -> Result<Option<String>, StorageError>;
+
+    /// Start the store with `key_id` unless it already has one. Returns the key id it has now.
+    async fn personal_start(&self, sub: &str, key_id: &str) -> Result<String, StorageError>;
+
+    /// A page of records after `since`, oldest first. `None` when `key_id` isn't current.
+    async fn personal_changes(
+        &self,
+        sub: &str,
+        key_id: &str,
+        since: u64,
+    ) -> Result<Option<PersonalChanges>, StorageError>;
+
+    /// LWW-merge a batch. `None` when its key id isn't current.
+    async fn personal_merge(
+        &self,
+        sub: &str,
+        batch: &PersonalPush,
+    ) -> Result<Option<Vec<PushOutcome<SealedRec>>>, StorageError>;
+
+    /// Delete the store's records and forget its key. The sequence keeps counting.
+    async fn personal_erase(&self, sub: &str) -> Result<(), StorageError>;
 }
 
 /// A server-generated invite token (day-to-day membership without STATIC_TOKENS env edits).

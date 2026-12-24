@@ -80,7 +80,7 @@ static IGNORE: AtomicI64 = AtomicI64::new(i64::MIN);
 
 /// Call immediately after writing to the clipboard from inside the app.
 pub fn ignore_own_write() {
-    IGNORE.store(crate::platform::current().pasteboard.change_counter(), Ordering::Relaxed);
+    IGNORE.store(crate::platform::current().pasteboard.counter_after_own_write(), Ordering::Relaxed);
 }
 
 /// Empty the system clipboard, and keep the watcher from recording the change.
