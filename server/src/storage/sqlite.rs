@@ -10,8 +10,8 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use rusqlite::{Connection, OptionalExtension};
 use sync_proto::{
-    lww_wins, Changes, GroupRec, Member, OutcomeStatus, Push, PushAck, PushOutcome, Role,
-    SnippetRec,
+    limits, lww_wins, Changes, GroupRec, Member, OutcomeStatus, PersonalChanges, PersonalPush,
+    Push, PushAck, PushOutcome, Role, SealedRec, SnippetRec,
 };
 
 use super::{Storage, StorageError};
@@ -26,7 +26,7 @@ const KIND_GROUP: &str = "grp";
 /// Tables `open` creates. `doctor` reports any that are missing from an existing file.
 pub const TABLES: &[&str] = &[
     "records", "counters", "members", "roles", "org_settings", "teams", "audit", "tokens",
-    "group_flags", "group_acl",
+    "group_flags", "group_acl", "personal_stores", "personal_records",
 ];
 
 impl SqliteStorage {
@@ -140,9 +140,31 @@ impl SqliteStorage {
                  sub      TEXT NOT NULL,
                  level    TEXT NOT NULL,
                  PRIMARY KEY (team, group_id, sub)
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS personal_stores (
+                 sub    TEXT PRIMARY KEY,
+                 key_id TEXT,
+                 seq    INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS personal_records (
+                 sub        TEXT NOT NULL,
+                 id         TEXT NOT NULL,
+                 seq        INTEGER NOT NULL,
+                 updated_at TEXT NOT NULL,
+                 version    INTEGER NOT NULL,
+                 sealed     TEXT NOT NULL,
+                 PRIMARY KEY (sub, id)
+             );
+             CREATE INDEX IF NOT EXISTS idx_personal_seq ON personal_records(sub, seq);",
         )?;
         Ok(Self { conn: Mutex::new(conn) })
+    }
+
+    fn personal_key_of(conn: &Connection, sub: &str) -> Result<Option<String>, StorageError> {
+        Ok(conn
+            .query_row("SELECT key_id FROM personal_stores WHERE sub=?1", [sub], |r| r.get(0))
+            .optional()?
+            .flatten())
     }
 
     fn next_seq(conn: &Connection, team: &str) -> Result<u64, StorageError> {
@@ -618,6 +640,121 @@ impl Storage for SqliteStorage {
             }
         };
         Ok(rows)
+    }
+
+    async fn personal_key(&self, sub: &str) -> Result<Option<String>, StorageError> {
+        Self::personal_key_of(&self.conn.lock().unwrap(), sub)
+    }
+
+    async fn personal_start(&self, sub: &str, key_id: &str) -> Result<String, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO personal_stores (sub, key_id) VALUES (?1,?2)
+             ON CONFLICT(sub) DO UPDATE SET key_id = COALESCE(key_id, excluded.key_id)",
+            [sub, key_id],
+        )?;
+        Self::personal_key_of(&conn, sub)?.ok_or_else(|| "personal store has no key".into())
+    }
+
+    async fn personal_changes(
+        &self,
+        sub: &str,
+        key_id: &str,
+        since: u64,
+    ) -> Result<Option<PersonalChanges>, StorageError> {
+        let conn = self.conn.lock().unwrap();
+        if Self::personal_key_of(&conn, sub)?.as_deref() != Some(key_id) {
+            return Ok(None);
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, updated_at, version, sealed, seq FROM personal_records
+             WHERE sub=?1 AND seq>?2 ORDER BY seq",
+        )?;
+        let mut rows = stmt.query(rusqlite::params![sub, since as i64])?;
+        let mut out = PersonalChanges { records: vec![], next_cursor: since, more: false };
+        let mut bytes = 0;
+        while let Some(r) = rows.next()? {
+            let sealed: String = r.get(3)?;
+            bytes += sealed.len();
+            if !out.records.is_empty()
+                && (bytes > limits::PERSONAL_PAGE_BYTES || out.records.len() >= limits::MAX_PAGE)
+            {
+                out.more = true;
+                break;
+            }
+            out.records.push(SealedRec {
+                id: r.get(0)?,
+                updated_at: r.get(1)?,
+                version: r.get(2)?,
+                sealed,
+            });
+            out.next_cursor = r.get::<_, i64>(4)? as u64;
+        }
+        Ok(Some(out))
+    }
+
+    async fn personal_merge(
+        &self,
+        sub: &str,
+        batch: &PersonalPush,
+    ) -> Result<Option<Vec<PushOutcome<SealedRec>>>, StorageError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        if Self::personal_key_of(&tx, sub)?.as_ref() != Some(&batch.key_id) {
+            return Ok(None);
+        }
+        let mut out = Vec::with_capacity(batch.records.len());
+        for rec in &batch.records {
+            let held = tx
+                .query_row(
+                    "SELECT updated_at, version, sealed FROM personal_records
+                     WHERE sub=?1 AND id=?2",
+                    [sub, &rec.id],
+                    |r| {
+                        Ok(SealedRec {
+                            id: rec.id.clone(),
+                            updated_at: r.get(0)?,
+                            version: r.get(1)?,
+                            sealed: r.get(2)?,
+                        })
+                    },
+                )
+                .optional()?;
+            let newer = held.filter(|h| {
+                !lww_wins(&rec.updated_at, rec.version, &h.updated_at, h.version)
+            });
+            if newer.is_some() {
+                out.push(PushOutcome {
+                    id: rec.id.clone(),
+                    status: OutcomeStatus::Superseded,
+                    server_record: newer,
+                });
+                continue;
+            }
+            tx.execute("UPDATE personal_stores SET seq = seq + 1 WHERE sub=?1", [sub])?;
+            tx.execute(
+                "INSERT OR REPLACE INTO personal_records
+                    (sub, id, seq, updated_at, version, sealed)
+                 VALUES (?1,?2,(SELECT seq FROM personal_stores WHERE sub=?1),?3,?4,?5)",
+                rusqlite::params![sub, rec.id, rec.updated_at, rec.version, rec.sealed],
+            )?;
+            out.push(PushOutcome {
+                id: rec.id.clone(),
+                status: OutcomeStatus::Accepted,
+                server_record: None,
+            });
+        }
+        tx.commit()?;
+        Ok(Some(out))
+    }
+
+    async fn personal_erase(&self, sub: &str) -> Result<(), StorageError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM personal_records WHERE sub=?1", [sub])?;
+        tx.execute("UPDATE personal_stores SET key_id=NULL WHERE sub=?1", [sub])?;
+        tx.commit()?;
+        Ok(())
     }
 }
 

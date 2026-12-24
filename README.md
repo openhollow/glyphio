@@ -29,11 +29,14 @@ optional, **bring-your-own-backend** sync shares chosen snippet groups with your
   **Snippets**. `Tab` or `⌘1`/`⌘2`/`⌘3` between them; `↩` does the obvious thing for whichever
   list you're in and `⌘↩` the useful alternative. In-app, **History** shows screenshots and
   clipboard entries on one timeline under **All / Text / Images**.
+- **Your snippets on all your devices (opt-in)** — connect to a sync server, your own or your
+  team's, and turn on *Sync my own snippets*. They are encrypted on the device with a key the
+  server never gets.
 - **Team sync (opt-in)** — sign in with **any OIDC IdP** (Okta, Entra, Auth0, Keycloak, …)
   or a static API token, against **any backend implementing the
   [documented protocol](docs/SYNC-PROTOCOL.md)**. Offline-first, last-write-wins.
-  **Personal snippets and all screenshots never leave the device** — redaction exists to
-  keep sensitive pixels off shared surfaces, and sync respects that by design.
+  **Screenshots never leave the device** — redaction exists to keep sensitive pixels off shared
+  surfaces, and sync respects that by design.
 
 Platforms: macOS 14+ on Apple Silicon and Intel. Windows and Linux builds are new and less tested
 ([Windows](docs/WINDOWS.md), [Linux](docs/LINUX.md)).

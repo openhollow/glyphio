@@ -7,6 +7,11 @@
 //! * `GET  /v1/teams/{team}/changes?since=N&limit=N` → [`Changes`]
 //! * `POST /v1/teams/{team}/changes` [`Push`]        → [`PushAck`]
 //!
+//! * `PUT  /v1/personal/key` [`PersonalKey`]         → [`PersonalInfo`]
+//! * `GET  /v1/personal/changes?keyId=K&since=N`     → [`PersonalChanges`]
+//! * `POST /v1/personal/changes` [`PersonalPush`]    → [`PersonalAck`]
+//! * `DELETE /v1/personal`
+//!
 //! Ordering is by a **server-assigned monotonic sequence** (`since` cursor) — client clocks never
 //! order the stream. Conflict resolution is last-write-wins on `(updated_at, version)` per record
 //! (see [`lww_wins`]); deletes are tombstones (`deleted_at` set), never row removals.
@@ -112,6 +117,65 @@ pub struct Me {
     /// Org policy for this identity (additive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<OrgPolicy>,
+    /// Encrypted sync of the caller's own snippets (additive). Absent when the server does not
+    /// offer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<PersonalInfo>,
+}
+
+/// The caller's encrypted personal store, as the server knows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalInfo {
+    /// Which key the stored records are sealed with; absent until a device sets one. Derived
+    /// one-way from the key, so it reveals nothing about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
+    /// Largest `sealed` value this server accepts, in bytes.
+    pub max_sealed: usize,
+}
+
+/// `PUT /v1/personal/key` — start an empty personal store for this key. `409` when the caller
+/// already has one for a different key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalKey {
+    pub key_id: String,
+}
+
+/// One personal record. Everything about it except what ordering needs is inside `sealed`,
+/// including whether it is a snippet or a group and whether it was deleted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealedRec {
+    pub id: String,
+    pub updated_at: String,
+    pub version: i64,
+    /// Base64 of nonce and ciphertext; the envelope is in `docs/SYNC-PROTOCOL.md`.
+    pub sealed: String,
+}
+
+/// `GET /v1/personal/changes`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalChanges {
+    pub records: Vec<SealedRec>,
+    pub next_cursor: u64,
+    pub more: bool,
+}
+
+/// `POST /v1/personal/changes`. `409` when `key_id` is not the store's current key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalPush {
+    pub key_id: String,
+    pub records: Vec<SealedRec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalAck {
+    pub records: Vec<PushOutcome<SealedRec>>,
 }
 
 /// `GET /v1/teams/{team}/changes` — everything after the `since` cursor, oldest first.
@@ -238,6 +302,10 @@ pub mod limits {
     /// Max request body size servers must accept (a push batch may hold several
     /// image-bearing snippets).
     pub const MAX_BODY: usize = 8 * 1024 * 1024;
+    /// Max bytes of one personal record's `sealed` value (servers may advertise less).
+    pub const MAX_SEALED: usize = 2 * 1024 * 1024;
+    /// A personal page or batch stops growing past this, though it always holds one record.
+    pub const PERSONAL_PAGE_BYTES: usize = 1024 * 1024;
     /// Default / max page size for `changes`.
     pub const DEFAULT_PAGE: usize = 200;
     pub const MAX_PAGE: usize = 1000;

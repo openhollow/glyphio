@@ -30,6 +30,8 @@ services:
       OIDC_ISSUER: ${OIDC_ISSUER:-}
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
       TEAMS_CLAIM: ${TEAMS_CLAIM:-groups}
+      # Encrypted sync of people's own snippets between their devices: on or off.
+      PERSONAL_SYNC: ${PERSONAL_SYNC:-on}
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - glyphio-data:/data

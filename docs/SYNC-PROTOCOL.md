@@ -19,7 +19,8 @@ the record/request/response types lives in `src-tauri/crates/sync-proto` (Apache
   UTC with milliseconds (lexicographically chronological), `version` breaks same-millisecond
   ties, exact ties keep the holder's copy. Both sides apply the same rule (`sync_proto::lww_wins`).
 - **Deletes:** tombstones — `deletedAt` set, records never physically removed from the stream.
-- **Scope:** only **team** records exist in this protocol. Personal snippets and capture
+- **Scope:** **team** records, and optionally the caller's own snippets, **sealed** with a key
+  the server never has ([Personal store](#personal-store-additive)). Captures and clipboard
   history are not represented and must never be transmitted.
 - **Versioning:** the URL path (`/v1/…`). Additive response fields are allowed within v1;
   breaking changes bump the path.
@@ -148,6 +149,62 @@ claim cannot be removed here — the response reports that honestly:
 Clients should stop syncing the team and un-share local groups that pointed at it; the content
 stays local. Optional endpoint, as above.
 
+## Personal store *(additive)*
+
+Keeps one person's own snippets the same on their devices. It is optional for servers and off
+in clients until the user turns it on. The server stores opaque records per authenticated
+`sub`. No endpoint takes a `sub`, so no role gives access to another person's store.
+
+`GET /v1/me` announces it:
+
+```json
+{ "sub": "00u...", "teams": [], "personal": { "keyId": "b5db…f8f1", "maxSealed": 2097152 } }
+```
+
+`personal` is absent when the server doesn't offer it. `keyId` is absent until a device starts
+the store. `maxSealed` is the largest `sealed` value accepted, in bytes.
+
+| endpoint | does |
+|---|---|
+| `PUT /v1/personal/key` `{ "keyId" }` | Starts the store. Repeating it with the same id is fine; a different one is `409`. Answers with the `personal` object. |
+| `GET /v1/personal/changes?keyId=&since=` | `{ "records": [...], "nextCursor", "more" }`, oldest first. The server chooses the page size. |
+| `POST /v1/personal/changes` `{ "keyId", "records": [...] }` | Merges with the same LWW rule and answers `{ "records": [{ "id", "status", "serverRecord"? }] }`, as for teams. |
+| `DELETE /v1/personal` | Deletes every record and forgets the key id. |
+
+Reads and writes under a `keyId` that isn't the store's current one are `409`. Cursors keep
+rising across a `DELETE`. After one, clients must not start the store again by themselves: the
+user deleted it, on this device or another.
+
+A record is `{ "id", "updatedAt", "version", "sealed" }`. All else is inside `sealed`.
+
+### Envelope
+
+The **sync key** is 160 random bits, shown to the user as 32 characters of Crockford base32.
+With HKDF-SHA256, no salt, and the 20 key bytes as input:
+
+- `keyId` = 16 bytes for info `glyphio personal key id v1`, in lowercase hex
+- encryption key = 32 bytes for info `glyphio personal encryption v1`
+
+`sealed` is base64 of a random 24-byte nonce followed by the XChaCha20-Poly1305 ciphertext and
+tag. The associated data is these five lines joined by `\n`, with no trailing newline:
+
+```text
+glyphio-personal-v1
+<keyId>
+<id>
+<updatedAt>
+<version>
+```
+
+The plaintext is JSON followed by spaces up to a multiple of 256 bytes:
+`{ "type": "snippet" | "group", "record": {...} }`, or `{ "type": "moved" }` for a record that
+is no longer personal, which readers skip while keeping their own copy. Deletions are ordinary
+records with `deletedAt` and no text. A test vector is in
+`src-tauri/crates/sync-client/src/personal.rs`.
+
+Client obligations 2 to 6 apply here too. In particular, commands and `shell`/`script` variables
+are never sent, and are disabled if they arrive.
+
 ## Errors
 
 Non-2xx responses carry an RFC 7807 problem document:
@@ -160,6 +217,7 @@ Non-2xx responses carry an RFC 7807 problem document:
 |---|---|---|
 | 401 | missing/invalid/expired credential | drop to signed-out; re-auth |
 | 403 | not a member of `{team}` | skip the team; surface the error |
+| 409 | the personal store uses another key, or none | pause personal sync; ask the user |
 | 413 | body over 1 MiB | split the batch |
 | 422 | validation failure (limits, team mismatch) | surface; do not retry unchanged |
 | 429 | rate limited (`Retry-After` honored) | back off |
@@ -171,7 +229,8 @@ Non-2xx responses carry an RFC 7807 problem document:
 2. Apply pulled records through LWW — never blind-overwrite local state.
 3. Persist per-team cursors and per-record acknowledged versions; the dirty set (version >
    acknowledged) is the offline queue. Never drop local edits on failure.
-4. Serialize **only** records whose `team` is in the `/v1/me` team list.
+4. Serialize **only** records whose `team` is in the `/v1/me` team list, and personal records
+   only when the user turned that on, sealed, to the server and `sub` they turned it on for.
 5. Enforce TLS (loopback exempt), never log credentials.
 6. **Executable content never syncs.** Exclude from push any snippet with `kind: command`
    or `shell`/`script` variables; **quarantine on pull** any record carrying them (strip
@@ -195,8 +254,11 @@ Non-2xx responses carry an RFC 7807 problem document:
 
 The server sees team snippet content in plaintext — deploy it somewhere you trust with that
 content (your own infra). End-to-end encryption of record bodies is explicitly future work
-(would move LWW metadata outside the encrypted envelope). Personal snippets and screenshots
-never reach any server, so the exposure is limited to content deliberately shared with a team.
+(would move LWW metadata outside the encrypted envelope). Screenshots never reach any server.
+
+The personal store is end-to-end encrypted. The server sees how many records there are, their
+random ids, rough sizes and edit times. It can withhold or delete records, or hand a new device
+old ones, but it can't read, alter or invent them.
 
 ## Restricted groups *(additive)*
 

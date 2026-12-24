@@ -35,6 +35,7 @@ use crate::{Result, SyncConfig, SyncError};
 const KEYCHAIN_SERVICE: &str = "io.glyphio.sync";
 const KEY_REFRESH_TOKEN: &str = "oidc-refresh-token";
 const KEY_STATIC_TOKEN: &str = "static-token";
+pub(crate) const KEY_PERSONAL: &str = "personal-sync-key";
 
 /// How long before expiry we proactively refresh.
 const REFRESH_SKEW_SECS: i64 = 120;
@@ -54,7 +55,7 @@ fn keychain(key: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(KEYCHAIN_SERVICE, key).map_err(|e| SyncError::Keychain(e.to_string()))
 }
 
-fn keychain_get(key: &str) -> Result<Option<String>> {
+pub(crate) fn keychain_get(key: &str) -> Result<Option<String>> {
     match keychain(key)?.get_password() {
         Ok(v) => Ok(Some(v)),
         Err(keyring::Error::NoEntry) => Ok(None),
@@ -62,11 +63,11 @@ fn keychain_get(key: &str) -> Result<Option<String>> {
     }
 }
 
-fn keychain_set(key: &str, value: &str) -> Result<()> {
+pub(crate) fn keychain_set(key: &str, value: &str) -> Result<()> {
     keychain(key)?.set_password(value).map_err(|e| SyncError::Keychain(e.to_string()))
 }
 
-fn keychain_delete(key: &str) {
+pub(crate) fn keychain_delete(key: &str) {
     if let Ok(e) = keychain(key) {
         let _ = e.delete_credential();
     }
@@ -84,6 +85,11 @@ impl StaticTokenAuth {
             return Err(SyncError::Auth("token is empty".into()));
         }
         keychain_set(KEY_STATIC_TOKEN, token)
+    }
+
+    /// The stored token, for connecting another of the user's own devices.
+    pub fn token() -> Result<Option<String>> {
+        keychain_get(KEY_STATIC_TOKEN)
     }
 
     pub fn has_token() -> bool {
