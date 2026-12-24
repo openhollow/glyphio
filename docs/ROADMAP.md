@@ -49,7 +49,7 @@ renumbering the work item.
 | ID | Initiative | Status | Priority | Spec / source | Ticket sequence | Dependencies |
 | --- | --- | --- | --- | --- | --- | --- |
 | PLAT-01 | Windows support | in progress | p2 | [Windows support](WINDOWS.md) | Released in 1.3.0, and tested in CI with two displays → the checks left in the design | A PC |
-| PLAT-02 | Linux support | in progress | p2 | [Linux support](LINUX.md) | Released in 1.3.0, and tested in CI on X11 and Wayland → captures on Plasma with a graphics card | A Plasma desktop |
+| PLAT-02 | Linux support | in progress | p2 | [Linux support](LINUX.md) | Released in 1.3.0, and tested in CI on X11 and Wayland → regions and windows through Plasma's dialog | A Plasma desktop |
 | REL-01 | Production release readiness | discovery | p1 | [Installation](INSTALL.md), [Security](SECURITY.md) | REL-01 signing/notarization → REL-02 release pipeline → REL-03 managed-device validation → REL-04 release checklist | Developer ID, distribution authority |
 | SYNC-01 | End-to-end encryption feasibility | discovery | p2 | [Sync protocol](SYNC-PROTOCOL.md) trust model | ENC-01 threat/design study → ENC-02 envelope/protocol proposal → ENC-03 migration plan → ENC-04 implementation | Explicit product decision; protocol versioning |
 | CAP-01 | Browser-page capture | in progress | p2 | [Browser pages](ARCHITECTURE.md#browser-pages) | Native page capture and the extension are built → browser matrix in [Verification](VERIFICATION.md) → signed store and Mozilla builds | Store and Mozilla accounts |
