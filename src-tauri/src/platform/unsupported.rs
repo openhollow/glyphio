@@ -10,7 +10,7 @@ use image::RgbaImage;
 use super::{
     AppShell, Autostart, BrowserMeta, DateStyle, DisplayBounds, KeyboardLayout, LocaleDates, FrontWindow, InputInjector, Installation, PageGeometry,
     PageInspector, Pasteboard, PermissionKind, Permissions, PickKind, Platform, ProcessControl, Progress,
-    RegionPicker, ScreenCapturer, WindowQuery,
+    RegionPicker, ScreenCapturer, TextLine, TextRecognizer, WindowQuery,
 };
 use crate::autostart::{self, LoginItem, Migration, Outcome, Status};
 use crate::capture::Shot;
@@ -33,8 +33,10 @@ pub fn platform() -> Platform {
         process: Box::new(Unsupported),
         shell: Box::new(Unsupported),
         install: Box::new(Unsupported),
+        text: Box::new(Unsupported),
         dates: Box::new(Unsupported),
         keyboard: Box::new(Unsupported),
+        desktop_shortcuts: None,
     }
 }
 
@@ -120,6 +122,12 @@ impl Pasteboard for Unsupported {
     }
     fn write_png(&self, _: &[u8]) -> anyhow::Result<()> {
         Err(unsupported("Copying an image"))
+    }
+}
+
+impl TextRecognizer for Unsupported {
+    fn recognize(&self, _: &Path) -> anyhow::Result<Vec<TextLine>> {
+        Err(unsupported("Reading text in images"))
     }
 }
 

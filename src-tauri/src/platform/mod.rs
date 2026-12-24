@@ -170,6 +170,28 @@ pub trait LocaleDates: Send + Sync {
     fn format(&self, millis: i64, date: DateStyle, time: DateStyle, locale: Option<&str>, zone: Option<&str>) -> Option<String>;
 }
 
+/// One action offered to the desktop's shortcut service.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopShortcut {
+    /// The settings field it comes from; comes back when the shortcut fires.
+    pub id: &'static str,
+    /// What the desktop's own dialog calls it.
+    pub description: String,
+    pub chord: tauri_plugin_global_shortcut::Shortcut,
+}
+
+pub trait DesktopShortcuts: Send + Sync {
+    /// Replace everything bound so far with `wanted`. `fired` gets an id per press; `answered`
+    /// gets the ids the desktop assigned, or why it assigned none. False when nothing changed,
+    /// in which case neither is called.
+    fn bind(
+        &self,
+        wanted: Vec<DesktopShortcut>,
+        fired: Box<dyn Fn(&str) + Send + Sync>,
+        answered: Box<dyn FnOnce(Result<Vec<String>, String>) + Send>,
+    ) -> bool;
+}
+
 pub trait Permissions: Send + Sync {
     fn accessibility_trusted(&self) -> bool;
     fn request_accessibility(&self) -> bool;
@@ -211,8 +233,29 @@ pub trait ProcessControl: Send + Sync {
     fn kill_tree(&self, pid: u32);
     /// Whether the engine daemon's lock under `runtime` is free (no daemon holds it).
     fn daemon_lock_free(&self, runtime: &Path) -> bool;
+    /// The engine sidecar this session needs, as named in the bundle.
+    fn engine_sidecar(&self) -> &'static str {
+        "glyphio-engine"
+    }
     /// This bundle's engine executable.
     fn bundled_engine_exe(&self) -> Option<PathBuf>;
+}
+
+/// A line of text found in an image. The box is normalised to the image (0 to 1) with a
+/// top-left origin.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TextLine {
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+pub trait TextRecognizer: Send + Sync {
+    /// The lines of text in the PNG at `path`, in reading order. Runs on this machine only.
+    /// Slow (up to seconds), so never called on the main thread.
+    fn recognize(&self, path: &Path) -> anyhow::Result<Vec<TextLine>>;
 }
 
 pub trait Installation: Send + Sync {
@@ -224,6 +267,11 @@ pub trait Installation: Send + Sync {
     fn bundle_identifier(&self, bundle: &Path) -> Option<String>;
     /// Copy an app bundle, preserving its signature, attributes and symlinks.
     fn copy_bundle(&self, from: &Path, to: &Path) -> anyhow::Result<()>;
+    /// Whether the updater can replace this copy. Where it can't (a system package, an unpacked
+    /// folder), the user is pointed at the download instead.
+    fn self_updates(&self) -> bool {
+        true
+    }
     /// Launch a new instance of the app at `bundle`.
     fn open_bundle(&self, bundle: &Path) -> anyhow::Result<()>;
 }
@@ -241,8 +289,12 @@ pub struct Platform {
     pub process: Box<dyn ProcessControl>,
     pub shell: Box<dyn AppShell>,
     pub install: Box<dyn Installation>,
+    pub text: Box<dyn TextRecognizer>,
     pub dates: Box<dyn LocaleDates>,
     pub keyboard: Box<dyn KeyboardLayout>,
+    /// Set where apps may not grab keys and the desktop binds shortcuts for them (Wayland). The
+    /// global-shortcut plugin is used everywhere else.
+    pub desktop_shortcuts: Option<Box<dyn DesktopShortcuts>>,
 }
 
 static CURRENT: OnceLock<Platform> = OnceLock::new();

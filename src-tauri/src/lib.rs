@@ -103,6 +103,10 @@ fn login_item_at_launch(app: &tauri::AppHandle, want: bool, existing_install: bo
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     launch::start();
+    if let Some(Err(e)) = startup::command(std::env::args()) {
+        eprintln!("glyphio: {e}");
+        std::process::exit(2);
+    }
     logging::init();
     log::info!(
         "starting glyphio pid={} exe={}",
@@ -175,6 +179,7 @@ pub fn run() {
                         log::warn!("could not surface Settings for a second launch: {e}");
                     }
                 }
+                startup::SecondLaunch::Run(action) => shortcuts::run(app, action),
                 startup::SecondLaunch::Ignore => {}
             }
         }))
@@ -324,6 +329,10 @@ pub fn run() {
             // the answer waits in Settings → About until the user goes looking for it.
             updates::check_in_background(app.handle());
             watchdog::start(app.handle());
+            // Started by a command with no copy running yet: do it now that everything is up.
+            if let Some(Ok(action)) = startup::command(std::env::args()) {
+                shortcuts::run(app.handle(), action);
+            }
             launch::mark("setup-done");
             Ok(())
         })

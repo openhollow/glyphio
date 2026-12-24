@@ -7,7 +7,8 @@ import { DEFAULT_EDITOR_SHORTCUTS, PRODUCT_NAME } from '../shared/presentation.j
 import { EditableCaptureArtifact } from './artifact.mjs';
 import { discardCapture as discardAndClose } from './discard.mjs';
 import { deliverCapture, deliveryReport, pendingSource } from './delivery.mjs';
-import { matchesShortcut, formatShortcut, IS_MAC } from '../shared/shortcuts.js';
+import { matchesShortcut, formatShortcut } from '../shared/shortcuts.js';
+import { keys, localizeMarkup } from '../shared/platform.mjs';
 import { compositeBanner } from '../shared/banner.js';
 import { icon } from '../shared/icons.js';
 import { invokeBytes } from '../shared/ipc-bytes.mjs';
@@ -54,6 +55,7 @@ const drawApplyBtn = document.getElementById('draw-apply');
 const drawCancelBtn = document.getElementById('draw-cancel');
 const drawUndoBtn = document.getElementById('draw-undo');
 const selectTextBtn = document.getElementById('select-text');
+localizeMarkup();
 const ocrToolbar = document.getElementById('ocr-toolbar');
 const ocrOverlay = document.getElementById('ocr-overlay');
 const ocrCopyAllBtn = document.getElementById('ocr-copy-all');
@@ -573,7 +575,7 @@ function onKeyDown(e) {
     e.preventDefault();
     try { window.close(); } catch {}
     setTimeout(() => {
-      if (!document.hidden) setStatus(IS_MAC ? 'Press ⌘W to close this tab.' : 'Press Ctrl+W to close this tab.', 'info');
+      if (!document.hidden) setStatus(keys('Press ⌘W to close this tab.'), 'info');
     }, 50);
   }
 }
@@ -1197,7 +1199,7 @@ function enterDrawMode() {
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
   drawState.listeners = { onDown, onMove, onUp };
-  setStatus('Draw mode. Pick a tool + colour, then drag — hold ⇧ for straight lines, squares and 45° arrows. Enter to apply, Esc cancels.', 'info');
+  setStatus(keys('Draw mode. Pick a tool + colour, then drag — hold ⇧ for straight lines, squares and 45° arrows. Enter to apply, Esc cancels.'), 'info');
 }
 
 /// Snap (x2,y2) onto the nearest 45° ray from (x1,y1), keeping the drag's length.
@@ -1602,7 +1604,7 @@ async function enterOcrMode() {
   ocrOverlay.hidden = false; // must be visible before layout — spans measure at 0 when hidden
   layoutOcrOverlay();
   ocrToolbar.hidden = false;
-  setStatus(`Recognized ${ocrLines.length} line${ocrLines.length === 1 ? '' : 's'} — select on the image, ⌘C copies.`, 'ok');
+  setStatus(`Recognized ${ocrLines.length} line${ocrLines.length === 1 ? '' : 's'} — select on the image, ${keys('⌘C')} copies.`, 'ok');
 }
 
 /// Position one transparent span per recognized line, in CSS pixels over the canvas.

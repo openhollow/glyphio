@@ -3,6 +3,7 @@
 // about what to do next. The behaviour lives in state.mjs; this file only wires it to the DOM.
 
 import { icon } from '../shared/icons.js';
+import { localizeMarkup } from '../shared/platform.mjs';
 import { initialPreview, statusText, step } from './state.mjs';
 
 const { invoke, convertFileSrc } = window.__TAURI__.core;
@@ -10,6 +11,7 @@ const { invoke, convertFileSrc } = window.__TAURI__.core;
 const params = new URLSearchParams(location.search);
 let state = initialPreview({ id: params.get('id') || '', error: params.get('error') || '' });
 
+localizeMarkup();
 const $ = (id) => document.getElementById(id);
 $('edit').innerHTML = `${icon('pencil')} Edit`;
 $('discard').innerHTML = `${icon('trash')} Discard`;

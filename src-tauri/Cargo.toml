@@ -78,6 +78,7 @@ x11rb = { version = "0.13", features = ["randr", "xtest", "xfixes"] }
 arboard = { version = "3.6", features = ["wayland-data-control"] }
 # The desktop's screenshot portal: the region picker everywhere, and the only way to capture
 # on Wayland. zbus is already in the tree through the keyring.
+futures-util = { version = "0.3", default-features = false }
 ashpd = { version = "0.12", default-features = false, features = ["tokio"] }
 
 [features]

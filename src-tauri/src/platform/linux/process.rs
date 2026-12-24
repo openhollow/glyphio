@@ -30,11 +30,20 @@ impl crate::platform::ProcessControl for Os {
         daemon_lock_free(runtime)
     }
 
+    /// The engine is built once per kind of session: espanso picks X11 or Wayland when it is
+    /// compiled, not when it runs.
+    fn engine_sidecar(&self) -> &'static str {
+        match super::session() {
+            super::Session::X11 => "glyphio-engine",
+            super::Session::Wayland => "glyphio-engine-wayland",
+        }
+    }
+
     fn bundled_engine_exe(&self) -> Option<PathBuf> {
         // The bundler puts sidecars beside the main executable (`/usr/bin`, or `usr/bin` in the
         // AppImage), named without the target triple.
         let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-        Some(exe.parent()?.join("glyphio-engine"))
+        Some(exe.parent()?.join(self.engine_sidecar()))
     }
 }
 

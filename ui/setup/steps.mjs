@@ -17,6 +17,7 @@ export const STEP = Object.freeze({
 const PLATFORM_STEPS = Object.freeze({
   macos: Object.freeze([STEP.ACCESSIBILITY, STEP.SCREEN_RECORDING, STEP.SHORTCUTS, STEP.FINISH]),
   windows: Object.freeze([STEP.SHORTCUTS, STEP.FINISH]),
+  linux: Object.freeze([STEP.SHORTCUTS, STEP.FINISH]),
 });
 
 const LOGIN_ITEM = Object.freeze({
@@ -29,6 +30,11 @@ const LOGIN_ITEM = Object.freeze({
     defaultOn: true,
     explanation:
       'Glyphio starts when you sign in to Windows so expansion and shortcuts are always ready. You can turn this off in Settings.',
+  }),
+  linux: Object.freeze({
+    defaultOn: true,
+    explanation:
+      'Glyphio starts when you log in so expansion and shortcuts are always ready. You can turn this off in Settings.',
   }),
 });
 
@@ -124,9 +130,9 @@ const SHORTCUT_ROWS = Object.freeze([
   { key: 'shortcutOpenClipboard', label: 'Clipboard history' },
 ]);
 
-/** The chord as the user will press it: symbols on macOS, as written elsewhere. */
+/** The chord as the user will press it: symbols on macOS, words elsewhere. */
 export function displayChord(accelerator, platform) {
-  return platform === 'macos' ? formatAccelerator(accelerator) : accelerator;
+  return formatAccelerator(accelerator, undefined, platform);
 }
 
 /**

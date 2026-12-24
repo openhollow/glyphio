@@ -17,7 +17,7 @@ use image::RgbaImage;
 
 use super::unsupported::{unsupported, Unsupported};
 use super::{
-    Autostart, DisplayBounds, FrontWindow, InputInjector, Pasteboard, PermissionKind, Permissions, PickKind,
+    Autostart, DesktopShortcuts, DisplayBounds, FrontWindow, InputInjector, Pasteboard, PermissionKind, Permissions, PickKind,
     Platform, RegionPicker, ScreenCapturer, WindowQuery,
 };
 use crate::autostart::{Migration, Outcome};
@@ -25,8 +25,10 @@ use crate::capture::Shot;
 
 mod autostart;
 mod install;
+mod ocr;
 mod portal;
 mod process;
+mod shortcuts;
 mod x11;
 
 /// The kind of graphical session this process runs in.
@@ -71,10 +73,13 @@ pub fn platform() -> Platform {
         process: Box::new(process::Os),
         shell: Box::new(Unsupported),
         install: Box::new(install::Os),
+        text: Box::new(ocr::Tesseract),
         dates: Box::new(Unsupported),
         // The X11 hotkey backend grabs whichever key types the letter, so the US names the app
         // falls back to are already what the user presses.
         keyboard: Box::new(Unsupported),
+        desktop_shortcuts: (session == Session::Wayland)
+            .then(|| Box::new(shortcuts::Portal::default()) as Box<dyn DesktopShortcuts>),
     }
 }
 

@@ -30,6 +30,11 @@ impl crate::platform::Installation for Os {
         unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
     }
 
+    /// Only an AppImage is one file the user owns; the rest belongs to the package manager.
+    fn self_updates(&self) -> bool {
+        super::appimage().is_some()
+    }
+
     fn bundle_identifier(&self, _: &Path) -> Option<String> {
         None
     }

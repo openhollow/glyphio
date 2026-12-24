@@ -2,6 +2,7 @@
 // timeline. Loaded the first time History is opened (PERF-05).
 
 import { icon } from '../shared/icons.js';
+import { keys } from '../shared/platform.mjs';
 import { invokeBytes } from '../shared/ipc-bytes.mjs';
 import { compositeBanner } from '../shared/banner.js';
 import { escapeHtml } from '../shared/markdown.js';
@@ -103,7 +104,7 @@ export async function renderHistory(main) {
     empty.hidden = shown.length > 0;
     empty.textContent = all.length
       ? 'Nothing here matches that.'
-      : 'Nothing yet — press ⌥⇧X to snip something, or copy anything at all.';
+      : keys('Nothing yet — press ⌥⇧X to snip something, or copy anything at all.');
     main.querySelector('#hist-clear').disabled = all.length === 0;
   }
 

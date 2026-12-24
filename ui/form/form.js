@@ -4,6 +4,9 @@
 // expansion cleanly.
 
 import { escapeHtml } from '../shared/markdown.js';
+import { localizeMarkup } from '../shared/platform.mjs';
+
+localizeMarkup();
 
 const { invoke } = window.__TAURI__.core;
 

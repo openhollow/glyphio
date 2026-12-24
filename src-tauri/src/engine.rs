@@ -83,7 +83,7 @@ impl Supervisor {
 
         let cmd = app
             .shell()
-            .sidecar("glyphio-engine")?
+            .sidecar(crate::platform::current().process.engine_sidecar())?
             .args(["daemon"])
             .env("ESPANSO_CONFIG_DIR", s(&paths.engine_config))
             .env("ESPANSO_RUNTIME_DIR", s(&paths.engine_runtime()))

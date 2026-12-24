@@ -1,7 +1,9 @@
 /**
  * Pure shortcut recording and validation rules shared by the Settings UI and its tests.
- * Stored values deliberately remain Tauri accelerators; only their presentation is macOS-like.
+ * Stored values deliberately remain Tauri accelerators; only their presentation follows the system.
  */
+
+import { OS } from '../shared/platform.mjs';
 
 export const CAPTURE_SHORTCUT_DEFAULTS = Object.freeze({
   shortcutCaptureFull: 'Alt+Shift+S',
@@ -106,6 +108,13 @@ const RESERVED = Object.freeze({
     ['Command+L', 'Win+L is reserved for locking the PC.'],
     ['Command+D', 'Win+D is reserved for showing the desktop.'],
     ['Command+Space', 'Win+Space is reserved for switching input language.'],
+  ]),
+  linux: new Map([
+    ['Alt+Tab', 'Alt+Tab is reserved for switching windows.'],
+    ['Alt+F4', 'Alt+F4 is reserved for closing windows.'],
+    ['Control+Alt+Delete', 'Ctrl+Alt+Delete is reserved for logging out.'],
+    ['Command+L', 'Super+L is reserved for locking the screen.'],
+    ['Command+D', 'Super+D is reserved for showing the desktop.'],
   ]),
 });
 
@@ -223,12 +232,18 @@ export function keyLabel(key, layout = activeLayout) {
 }
 
 /**
- * Format an accelerator for a macOS user without changing its persisted representation. The
+ * Format an accelerator the way this system writes chords, without changing its persisted representation. The
  * key is named as the active keyboard layout names it (see `setKeyboardLayout`).
  */
-export function formatAccelerator(accelerator, layout = activeLayout) {
+export function formatAccelerator(accelerator, layout = activeLayout, os = OS) {
   const parsed = parseAccelerator(accelerator);
   if (!parsed) return accelerator || 'Not set';
+  if (os !== 'macos') {
+    const names = { Control: 'Ctrl', Alt: 'Alt', Shift: 'Shift', Command: os === 'windows' ? 'Win' : 'Super' };
+    const words = { ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up' };
+    const plain = words[parsed.key] ?? (parsed.key.length > 2 && /[⌫⌦↩⇥]/.test(keyLabel(parsed.key, null)) ? parsed.key : keyLabel(parsed.key, layout));
+    return [...parsed.modifiers.map((modifier) => names[modifier]), plain].join('+');
+  }
   const symbols = { Control: '⌃', Alt: '⌥', Shift: '⇧', Command: '⌘' };
   const key = keyLabel(parsed.key, layout);
   return `${parsed.modifiers.map((modifier) => symbols[modifier]).join('')}${key}`;

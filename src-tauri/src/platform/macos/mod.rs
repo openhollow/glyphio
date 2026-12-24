@@ -25,6 +25,7 @@ mod inspect;
 mod input;
 mod install;
 mod keyboard;
+mod ocr;
 mod pasteboard;
 mod permissions;
 mod process;
@@ -44,8 +45,10 @@ pub fn platform() -> Platform {
         process: Box::new(process::Os),
         shell: Box::new(Macos),
         install: Box::new(install::Os),
+        text: Box::new(ocr::Vision),
         dates: Box::new(Macos),
         keyboard: Box::new(Macos),
+        desktop_shortcuts: None,
     }
 }
 

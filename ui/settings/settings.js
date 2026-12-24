@@ -4,7 +4,7 @@
 // engine's config, which hot-reloads. Rich snippets use the engine's native rich injection.
 
 import { icon } from '../shared/icons.js';
-import { IS_MAC } from '../shared/shortcuts.js';
+import { OS, keys, words } from '../shared/platform.mjs';
 import { isSupportedLocale, isSupportedTimezone } from '../shared/banner.js';
 import { escapeHtml, escapeAttr } from '../shared/markdown.js';
 import {
@@ -24,7 +24,7 @@ import { el, setStatus, openModal, confirmDialog, promptDialog } from './dom.mjs
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
-const PLATFORM_ID = IS_MAC ? 'macos' : 'windows';
+const PLATFORM_ID = OS;
 const app = document.getElementById('app');
 const shortcutCaptureController = createShortcutCaptureController(document);
 
@@ -51,7 +51,7 @@ const CAPTURE_SECTIONS = [
     ['enableScrollingCapture', 'toggle', 'Scrolling page / panel (stitch)'],
   ]},
   { title: 'After a capture', hint: `The preview copies the capture and offers Edit and Discard
-    for a few seconds. Silent copies it with nothing on screen — <kbd>⌘↩</kbd> in the palette
+    for a few seconds. Silent copies it with nothing on screen — <kbd>${keys('⌘↩')}</kbd> in the palette
     does one on demand. Every capture lands in History.`, fields: [
     ['captureDelivery', 'select', 'Show', () => CAPTURE_DELIVERY_OPTIONS],
     ['historyMaxCount', 'number', 'Max captures kept'],
@@ -1154,8 +1154,8 @@ async function leaveTeam(team) {
   const ok = await confirmDialog(
     `Leave “${team}”?\n\n`
     + (shared.length
-      ? `${shared.length} group${shared.length === 1 ? '' : 's'} (${shared.map((g) => g.name).join(', ')}) will stop syncing and become personal again. Your snippets stay on this Mac.\n\n`
-      : 'Its shared snippets stop syncing to this Mac.\n\n')
+      ? `${shared.length} group${shared.length === 1 ? '' : 's'} (${shared.map((g) => g.name).join(', ')}) will stop syncing and become personal again. Your snippets stay on this ${words().computer}.\n\n`
+      : `Its shared snippets stop syncing to this ${words().computer}.\n\n`)
     + 'You will need a new invite to rejoin.',
     { confirmLabel: 'Leave team', danger: true },
   );
@@ -1264,8 +1264,11 @@ function renderSettings(main) {
 function renderGeneralTab(form) {
   const permissions = document.createElement('section');
   permissions.className = 'form-section permission-settings';
-  permissions.setAttribute('aria-label', 'macOS permission status');
-  permissions.innerHTML = `
+  permissions.setAttribute('aria-label', 'Permission status');
+  // Only macOS gates capture and typing behind permissions.
+  permissions.innerHTML = OS !== 'macos' ? `
+    <h3>Setup</h3>
+    <div class="sync-actions"><button type="button" class="secondary" data-run-setup>Run setup again</button></div>` : `
     <h3>macOS permissions</h3>
     <p class="adv-hint">Current access for Glyphio. Actions appear only when macOS needs one.</p>
     <div data-permission-rows></div>
@@ -1294,7 +1297,7 @@ function renderDiagnosticsSection() {
   const sec = el('section', { className: 'form-section diagnostics' });
   sec.innerHTML = `
     <h3>Diagnostics</h3>
-    <p class="adv-hint">What each shortcut is bound to and whether macOS accepted it, the capture
+    <p class="adv-hint">What each shortcut is bound to and whether ${words().system} accepted it, the capture
     state, permissions and the expansion engine. The copied report holds no snippets, captures,
     window titles or addresses.</p>
     <pre class="diagnostics-report" aria-live="polite">Loading…</pre>
@@ -1518,6 +1521,10 @@ function updatesSection() {
         action.append(go);
         break;
       }
+      case 'download':
+        status.textContent = `Version ${result.version} is available. This copy can't replace itself, so download the new one:`;
+        action.append(el('code', { className: 'update-command', textContent: result.url }));
+        break;
       case 'managedElsewhere':
         // Homebrew owns this install; self-updating would leave brew's records wrong.
         status.innerHTML = `Version ${escapeHtml(result.version)} is available. This copy was ` +

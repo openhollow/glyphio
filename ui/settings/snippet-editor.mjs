@@ -3,6 +3,7 @@
 // snippet, so a Settings window that only changes a toggle never parses it (PERF-05).
 
 import { icon } from '../shared/icons.js';
+import { keys } from '../shared/platform.mjs';
 import { escapeHtml, escapeAttr, mdToHtml, sanitizeSnippetHtml } from '../shared/markdown.js';
 import { state, FORMATS, KINDS, KIND_HINTS } from './model.mjs';
 import { el, openModal, openPopover, setStatus } from './dom.mjs';
@@ -105,7 +106,7 @@ export function openEditor(existing) {
       </div>
     </div>
     <div class="modal-actions">
-      <span class="save-hint">⌘↵ save · Esc cancel</span>
+      <span class="save-hint">${keys('⌘↵ save · Esc cancel')}</span>
       <div class="spacer"></div>
       <button class="secondary" id="e-cancel">Cancel</button>
       <button class="primary" id="e-save">${isEdit ? 'Save' : 'Create'}</button>
@@ -460,9 +461,9 @@ function renderRichToolbar(bar, getEditor, { onChange, saveSel, restoreSel }) {
     return b;
   };
 
-  mk('<b>B</b>', 'Bold (⌘B)', () => exec('bold'), 'bold');
-  mk('<i>I</i>', 'Italic (⌘I)', () => exec('italic'), 'italic');
-  mk('<u>U</u>', 'Underline (⌘U)', () => exec('underline'), 'underline');
+  mk('<b>B</b>', keys('Bold (⌘B)'), () => exec('bold'), 'bold');
+  mk('<i>I</i>', keys('Italic (⌘I)'), () => exec('italic'), 'italic');
+  mk('<u>U</u>', keys('Underline (⌘U)'), () => exec('underline'), 'underline');
   mk('H', 'Heading', () => exec('formatBlock', 'H3'));
   mk(icon('list'), 'Bullet list', () => exec('insertUnorderedList'), 'insertUnorderedList');
   mk(icon('listOrdered'), 'Numbered list', () => exec('insertOrderedList'), 'insertOrderedList');

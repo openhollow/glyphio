@@ -500,32 +500,21 @@ pub async fn save_file(request: tauri::ipc::Request<'_>) -> CmdResult<()> {
     blocking(move || Ok(std::fs::write(&args.path, bytes)?)).await
 }
 
-/// Recognize text in an image — on-device via the Vision-framework sidecar (`glyphio-ocr`).
-/// Nothing leaves the machine; OCR runs on demand, never automatically. Takes the editor's
-/// current content pixels (so it reflects crops/redactions) and returns recognized lines
-/// with normalized bounding boxes, for the selectable text overlay.
+/// Recognize text in an image, on this machine (`platform::TextRecognizer`). Nothing leaves it;
+/// OCR runs on demand, never automatically. Takes the editor's current content pixels (so it
+/// reflects crops/redactions) and returns recognized lines with normalized bounding boxes, for
+/// the selectable text overlay.
 #[tauri::command]
-pub async fn ocr_image(app: AppHandle, request: tauri::ipc::Request<'_>) -> CmdResult<serde_json::Value> {
+pub async fn ocr_image(request: tauri::ipc::Request<'_>) -> CmdResult<serde_json::Value> {
     let (bytes, _): (Vec<u8>, serde_json::Value) = crate::ipc_bytes::read(&request)?;
-    let tmp = std::env::temp_dir().join(format!("glyphio-ocr-{}.png", uuid::Uuid::new_v4()));
-    let written = tmp.clone();
-    blocking(move || Ok(std::fs::write(&written, &bytes)?)).await?;
-    use tauri_plugin_shell::ShellExt;
-    let output = app
-        .shell()
-        .sidecar("glyphio-ocr")
-        .map_err(err)?
-        .arg(&tmp)
-        .output()
-        .await;
-    let _ = std::fs::remove_file(&tmp);
-    let output = output.map_err(err)?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    let result: serde_json::Value =
-        serde_json::from_slice(&output.stdout).map_err(|e| format!("bad OCR output: {e}"))?;
-    Ok(result)
+    blocking(move || {
+        let tmp = std::env::temp_dir().join(format!("glyphio-ocr-{}.png", uuid::Uuid::new_v4()));
+        std::fs::write(&tmp, &bytes)?;
+        let lines = crate::platform::current().text.recognize(&tmp);
+        let _ = std::fs::remove_file(&tmp);
+        Ok(serde_json::json!({ "lines": lines? }))
+    })
+    .await
 }
 
 #[tauri::command]

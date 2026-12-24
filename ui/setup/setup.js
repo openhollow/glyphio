@@ -4,14 +4,14 @@
 // only draws them and talks to the native permission model.
 
 import { PERMISSION_KIND, grantPresentation } from '../settings/permissions.mjs';
-import { IS_MAC } from '../shared/shortcuts.js';
+import { OS, words } from '../shared/platform.mjs';
 import { acceleratorFromKeyboardEvent, setKeyboardLayout, validateAccelerator } from '../settings/shortcut-recorder.mjs';
 import {
   STEP, TRY_IT, advanceIfGranted, announcement, canContinue, initialStep, kindOfStep, loginItemCopy,
   installNotice, nextStep, progressLabel, reduceTryIt, shortcutRows, skipStep, stepsFor, teamAction,
 } from './steps.mjs';
 
-const platform = IS_MAC ? 'macos' : 'windows';
+const platform = OS;
 const STEPS = stepsFor(platform);
 const loginCopy = loginItemCopy(platform);
 
@@ -147,7 +147,7 @@ function render() {
         <button type="button" class="primary" data-action="invite">Continue</button></div>` : ''}
       <div class="row finish">
         <button type="button" class="primary" data-action="open">Open Glyphio</button>
-        <button type="button" class="ghost" data-action="menubar">Keep in menu bar</button>
+        <button type="button" class="ghost" data-action="menubar">Keep in ${words().tray}</button>
       </div>`;
   }
   const isPermission = kind !== null;
