@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Glyphio",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Capture just the page: a region, the visible area or the whole scrolling page, straight into the Glyphio app.",
   "minimum_chrome_version": "121",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6FK1QkWA3GRdyzUQyFr45lX3wAIYr8ZneZRHVnPlJfhvDvQN0bxU7Pb5nd1I3SmJyltSyzFOo5v2whgMpZlqtNay+5PsQNrtS/es5qK55udlgDUvDCzWO72z2C1ZtA2eodtPd+qaDigvi0jEcenHcAcyaVMLPkyNY1ifBvtI34AfLxoMMunbPwCMQ0ixPLM3G28AI88rOUHxv9599B0YGnwVdsV9/TBEpF7CDMkGkucpUtHJX1Jackl32G0QY44AfO6hMYQkPepUZ+PHX94BS5Rp3ZBjpS+BAmXWMCfG9ZU89up4pfK3/QaY4QZpyEu3fVSV9KQv9RnrMFicfQihAQIDAQAB",
