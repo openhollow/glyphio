@@ -487,11 +487,14 @@ pub(crate) async fn run_scrolling(
     let beat = app.clone();
     let shown = app.clone();
     let whole_page = target == ScrollTarget::Page;
+    // Where global points are pixels, frames say one pixel per point; the banner and the height
+    // limit still go by the size things are drawn at.
+    let drawn_at = platform::current().windows.display_scale(rect.0 + rect.2 / 2.0, rect.1 + rect.3 / 2.0);
     let (max_height_pt, find_scroller, from_top) = {
         let state = app.state::<AppState>();
         let s = state.settings.lock().unwrap();
         (
-            f64::from(s.scroll_max_height_pt.max(1)),
+            f64::from(s.scroll_max_height_pt.max(1)) * drawn_at.unwrap_or(1.0),
             whole_page && !s.legacy_scroll_target,
             whole_page && s.scroll_from_top,
         )
@@ -505,7 +508,9 @@ pub(crate) async fn run_scrolling(
     })
     .await;
 
-    out.map_err(|e| anyhow!("scrolling capture task failed: {e}"))?
+    let mut scrolled = out.map_err(|e| anyhow!("scrolling capture task failed: {e}"))??;
+    scrolled.shot.dpr = drawn_at.unwrap_or(scrolled.shot.dpr);
+    Ok(scrolled)
 }
 
 /// Tell the user when a scrolling capture ended before the end of the page.

@@ -81,11 +81,64 @@ pub fn hold_agent_policy(app: &AppHandle) {
     crate::platform::current().shell.set_regular(app, false);
 }
 
+// --- Where windows go --------------------------------------------------------------------
+
+/// A display, in the units windows are placed in. On macOS those are global points. On Windows
+/// global points are pixels and each display has its own scale, so a position in window units
+/// only means something together with the display it is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Screen {
+    origin: (f64, f64),
+    size: (f64, f64),
+    /// Global points per window unit, where they differ.
+    scale: Option<f64>,
+}
+
+impl Screen {
+    fn new((origin, size): ((f64, f64), (f64, f64)), scale: Option<f64>) -> Self {
+        let by = scale.unwrap_or(1.0);
+        Self { origin: (origin.0 / by, origin.1 / by), size: (size.0 / by, size.1 / by), scale }
+    }
+
+    fn at(bounds: ((f64, f64), (f64, f64))) -> Self {
+        let centre = (bounds.0 .0 + bounds.1 .0 / 2.0, bounds.0 .1 + bounds.1 .1 / 2.0);
+        Self::new(bounds, crate::platform::current().windows.display_scale(centre.0, centre.1))
+    }
+
+    /// The display the user is working on.
+    fn working() -> Self {
+        Self::at(crate::capture::display_bounds_for_active_window())
+    }
+
+    fn centred(&self, w: f64, h: f64) -> (f64, f64) {
+        (
+            self.origin.0 + (self.size.0 - w).max(0.0) / 2.0,
+            self.origin.1 + (self.size.1 - h).max(0.0) / 2.0,
+        )
+    }
+
+    /// Finish placing a window just built at `at`. A builder takes a position in window units
+    /// without saying which display's, and with mixed scales one position can fit two of them.
+    fn settle(&self, win: &WebviewWindow, at: (f64, f64)) {
+        if self.scale.is_some() {
+            self.move_to(win, at);
+        }
+    }
+
+    fn move_to(&self, win: &WebviewWindow, at: (f64, f64)) {
+        let _ = match self.scale {
+            Some(by) => win.set_position(tauri::PhysicalPosition::new((at.0 * by).round() as i32, (at.1 * by).round() as i32)),
+            None => win.set_position(tauri::LogicalPosition::new(at.0, at.1)),
+        };
+    }
+}
+
 // --- Remembered window geometry ----------------------------------------------------------
 // Size and position survive a quit: reopening Settings on a 6K display shouldn't hand back
 // the small default every launch. Stored next to the rest of the app data, keyed by surface
 // (every stored capture window shares one key — they're the same kind of window).
 
+/// Position in global points, size in window units.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct Geometry {
     x: f64,
@@ -139,7 +192,12 @@ pub fn save_geometry(app: &AppHandle, label: &str) {
     else {
         return;
     };
-    let pos = pos.to_logical::<f64>(scale);
+    let pixels = (f64::from(pos.x), f64::from(pos.y));
+    // Global points are pixels where displays have scales of their own.
+    let pos = match crate::platform::current().windows.display_scale(pixels.0 + 40.0, pixels.1 + 10.0) {
+        Some(_) => tauri::LogicalPosition::new(pixels.0, pixels.1),
+        None => pos.to_logical::<f64>(scale),
+    };
     let size = size.to_logical::<f64>(scale);
     let path = geometry_file(app);
     let mut all: HashMap<String, Geometry> = std::fs::read_to_string(&path)
@@ -172,18 +230,31 @@ pub fn save_all_geometry(app: &AppHandle) {
 /// Where a window should open: remembered geometry, else the spec size centred on the display
 /// the user is working on. The default is clamped to the screen — a 1280×880 window must not
 /// open half off a 1280×800 laptop display.
-fn placement(app: &AppHandle, label: &str, spec: &Spec) -> Geometry {
+fn placement(app: &AppHandle, label: &str, spec: &Spec) -> Placement {
     if let Some(g) = load_geometry(app, label) {
-        return g;
+        let home = crate::capture::display_bounds_containing(g.x + 40.0, g.y + 10.0);
+        let screen = home.map_or_else(Screen::working, Screen::at);
+        let by = screen.scale.unwrap_or(1.0);
+        return Placement { at: (g.x / by, g.y / by), size: (g.w, g.h), screen };
     }
-    let (origin, display) = crate::capture::display_bounds_for_active_window();
-    let w = spec.width.min(display.0 - 80.0).max(640.0);
-    let h = spec.height.min(display.1 - 120.0).max(480.0);
-    Geometry {
-        x: origin.0 + (display.0 - w) / 2.0,
-        y: origin.1 + (display.1 - h) / 2.0,
-        w,
-        h,
+    let screen = Screen::working();
+    let w = spec.width.min(screen.size.0 - 80.0).max(640.0);
+    let h = spec.height.min(screen.size.1 - 120.0).max(480.0);
+    Placement { at: screen.centred(w, h), size: (w, h), screen }
+}
+
+/// Where a window opens, in window units on `screen`.
+struct Placement {
+    at: (f64, f64),
+    size: (f64, f64),
+    screen: Screen,
+}
+
+impl Placement {
+    /// The same size, centred on the display being worked on.
+    fn on_working_display(self) -> Self {
+        let screen = Screen::working();
+        Self { at: screen.centred(self.size.0, self.size.1), size: self.size, screen }
     }
 }
 
@@ -255,11 +326,8 @@ fn move_to_active_display(win: &WebviewWindow) {
         return;
     };
     let size = size.to_logical::<f64>(scale);
-    let (origin, display) = crate::capture::display_bounds_for_active_window();
-    let _ = win.set_position(tauri::LogicalPosition::new(
-        origin.0 + (display.0 - size.width).max(0.0) / 2.0,
-        origin.1 + (display.1 - size.height).max(0.0) / 2.0,
-    ));
+    let screen = Screen::working();
+    screen.move_to(win, screen.centred(size.width, size.height));
 }
 
 /// Open a stored capture (by id) in the editor's read-only view mode. Uses a per-capture window
@@ -277,10 +345,11 @@ pub fn open_capture(app: &AppHandle, id: &str) -> anyhow::Result<()> {
     let g = placement(app, &label, &spec);
     let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title("Glyphio — Capture")
-        .inner_size(g.w, g.h)
-        .position(g.x, g.y)
+        .inner_size(g.size.0, g.size.1)
+        .position(g.at.0, g.at.1)
         .min_inner_size(640.0, 480.0)
         .build()?;
+    g.screen.settle(&win, g.at);
     crate::platform::current().shell.follow_user_across_spaces(&win);
     // A menu-bar agent isn't active when a window is built, so a fresh window would appear
     // BEHIND the frontmost app. Take the regular-app policy first, then set_focus activates
@@ -334,16 +403,15 @@ pub fn open(app: &AppHandle, name: &str) -> anyhow::Result<()> {
     let mut g = placement(app, name, &spec);
     if name == "editor" {
         // Keep the remembered size, but centre it on the display the capture came from.
-        let (origin, display) = crate::capture::display_bounds_for_active_window();
-        g.x = origin.0 + (display.0 - g.w).max(0.0) / 2.0;
-        g.y = origin.1 + (display.1 - g.h).max(0.0) / 2.0;
+        g = g.on_working_display();
     }
     let win = WebviewWindowBuilder::new(app, name, WebviewUrl::App(spec.url.into()))
         .title(spec.title)
-        .inner_size(g.w, g.h)
-        .position(g.x, g.y)
+        .inner_size(g.size.0, g.size.1)
+        .position(g.at.0, g.at.1)
         .min_inner_size(640.0, 480.0)
         .build()?;
+    g.screen.settle(&win, g.at);
     crate::platform::current().shell.follow_user_across_spaces(&win);
     // See open_capture: without this, new windows of a menu-bar agent open behind the
     // frontmost app instead of on top.
@@ -369,16 +437,14 @@ pub fn open_editor_session(app: &AppHandle, session_id: &str) -> anyhow::Result<
     }
 
     let spec = spec("editor").expect("editor spec");
-    let mut g = placement(app, "editor", &spec);
-    let (origin, display) = crate::capture::display_bounds_for_active_window();
-    g.x = origin.0 + (display.0 - g.w).max(0.0) / 2.0;
-    g.y = origin.1 + (display.1 - g.h).max(0.0) / 2.0;
+    let g = placement(app, "editor", &spec).on_working_display();
     let win = WebviewWindowBuilder::new(app, "editor", WebviewUrl::App(url.into()))
         .title(spec.title)
-        .inner_size(g.w, g.h)
-        .position(g.x, g.y)
+        .inner_size(g.size.0, g.size.1)
+        .position(g.at.0, g.at.1)
         .min_inner_size(640.0, 480.0)
         .build()?;
+    g.screen.settle(&win, g.at);
     crate::platform::current().shell.follow_user_across_spaces(&win);
     sync_activation_policy(app, None);
     win.set_focus()?;
@@ -478,7 +544,8 @@ pub fn open_surface(app: &AppHandle, surface: &str) -> anyhow::Result<()> {
     };
     // Born where the user is typing, not where Settings is — see `summoned`.
     summoned(app, || {
-        let (origin, display) = crate::capture::display_bounds_for_active_window();
+        let screen = Screen::working();
+        let at = screen.centred(size.0, size.1);
         let win = WebviewWindowBuilder::new(app, surface, WebviewUrl::App(url.into()))
             .title("Glyphio")
             .inner_size(size.0, size.1)
@@ -486,13 +553,11 @@ pub fn open_surface(app: &AppHandle, surface: &str) -> anyhow::Result<()> {
                 if surface == "popup" { 280.0 } else { 320.0 },
                 if surface == "popup" { 200.0 } else { 240.0 },
             )
-            .position(
-                origin.0 + (display.0 - size.0) / 2.0,
-                origin.1 + (display.1 - size.1) / 2.0,
-            )
+            .position(at.0, at.1)
             .always_on_top(true)
             .skip_taskbar(true)
             .build()?;
+        screen.settle(&win, at);
         win.set_focus()?;
         Ok(())
     })
@@ -552,7 +617,8 @@ const PALETTE_SIZE: (f64, f64) = (640.0, 460.0);
 
 /// Build the palette, on screen, on the Space the user is looking at right now.
 fn build_palette(app: &AppHandle) -> anyhow::Result<WebviewWindow> {
-    let pos = palette_position(app);
+    let screen = Screen::working();
+    let pos = palette_position(&screen);
     let win = WebviewWindowBuilder::new(app, PALETTE, WebviewUrl::App("palette/index.html".into()))
         .title("Glyphio Search")
         .inner_size(PALETTE_SIZE.0, PALETTE_SIZE.1)
@@ -563,18 +629,17 @@ fn build_palette(app: &AppHandle) -> anyhow::Result<WebviewWindow> {
         .skip_taskbar(true)
         .resizable(false)
         .build()?;
+    screen.settle(&win, pos);
     // No Spaces flags at all, deliberately — see [`toggle_palette`].
     Ok(win)
 }
 
-fn palette_position(app: &AppHandle) -> (f64, f64) {
-    let _ = app;
-    let (origin, display) = crate::capture::display_bounds_for_active_window();
+fn palette_position(screen: &Screen) -> (f64, f64) {
     (
-        origin.0 + (display.0 - PALETTE_SIZE.0) / 2.0,
+        screen.origin.0 + (screen.size.0 - PALETTE_SIZE.0) / 2.0,
         // Slightly above centre, Spotlight-style; also keeps result rows from spilling
         // off-screen as the list grows downward.
-        origin.1 + (display.1 - PALETTE_SIZE.1) / 3.0,
+        screen.origin.1 + (screen.size.1 - PALETTE_SIZE.1) / 3.0,
     )
 }
 
@@ -604,10 +669,10 @@ pub fn scroll_overlay_destroyed_unexpectedly(app: &AppHandle, label: &str) -> bo
     true
 }
 
-/// Every display as (origin, size) in points, the one under the cursor first: its overlay takes
-/// the keyboard, so Escape works before anything is clicked.
-fn displays_from_cursor(app: &AppHandle) -> Vec<((f64, f64), (f64, f64))> {
-    let under_cursor = crate::capture::display_bounds_under_cursor();
+/// Every display, the one under the cursor first: its overlay takes the keyboard, so Escape
+/// works before anything is clicked.
+fn displays_from_cursor(app: &AppHandle) -> Vec<Screen> {
+    let under_cursor = Screen::at(crate::capture::display_bounds_under_cursor());
     let mut all: Vec<_> = app
         .available_monitors()
         .unwrap_or_default()
@@ -615,11 +680,15 @@ fn displays_from_cursor(app: &AppHandle) -> Vec<((f64, f64), (f64, f64))> {
         .map(|m| {
             let scale = m.scale_factor();
             let (p, s) = (m.position().to_logical::<f64>(scale), m.size().to_logical::<f64>(scale));
-            ((p.x, p.y), (s.width, s.height))
+            Screen {
+                origin: (p.x, p.y),
+                size: (s.width, s.height),
+                scale: under_cursor.scale.map(|_| scale),
+            }
         })
         .collect();
     let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0;
-    match all.iter().position(|(origin, _)| near(*origin, under_cursor.0)) {
+    match all.iter().position(|s| near(s.origin, under_cursor.origin) && s.scale == under_cursor.scale) {
         Some(i) => all.swap(0, i),
         // The two sources disagree about the layout: the display being worked on is what counts.
         None => all = vec![under_cursor],
@@ -642,7 +711,7 @@ pub fn open_scroll_overlay(
     // Born where the user is, not where Settings is — see `summoned`.
     let opened = summoned(app, || {
         let mut first = None;
-        for (origin, size) in displays_from_cursor(app) {
+        for screen in displays_from_cursor(app) {
             let url = format!("scroll-overlay/index.html?delivery={}", delivery.as_str());
             let label = format!(
                 "scroll-overlay-{}",
@@ -651,8 +720,8 @@ pub fn open_scroll_overlay(
             SCROLL_OVERLAYS.lock().unwrap().push(label.clone());
             let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
                 .title("Select scrolling region")
-                .position(origin.0, origin.1)
-                .inner_size(size.0, size.1)
+                .position(screen.origin.0, screen.origin.1)
+                .inner_size(screen.size.0, screen.size.1)
                 .decorations(false)
                 .transparent(true)
                 .always_on_top(true)
@@ -662,6 +731,7 @@ pub fn open_scroll_overlay(
                 // A drag on another display starts with the click that focuses its overlay.
                 .accept_first_mouse(true)
                 .build()?;
+            screen.settle(&win, screen.origin);
             first.get_or_insert(win);
         }
         if let Some(win) = first {
@@ -720,9 +790,9 @@ pub fn open_preview(app: &AppHandle, id: &str, error: Option<&str>) -> anyhow::R
     }
     let url = preview_url(id, error);
     summoned(app, || {
-        let (origin, display) = crate::capture::display_bounds_for_active_window();
-        let pos = preview_position(origin, display);
-        WebviewWindowBuilder::new(app, PREVIEW, WebviewUrl::App(url.into()))
+        let screen = Screen::working();
+        let pos = preview_position(screen.origin, screen.size);
+        let win = WebviewWindowBuilder::new(app, PREVIEW, WebviewUrl::App(url.into()))
             .title("Glyphio Capture")
             .inner_size(PREVIEW_SIZE.0, PREVIEW_SIZE.1)
             .position(pos.0, pos.1)
@@ -733,6 +803,7 @@ pub fn open_preview(app: &AppHandle, id: &str, error: Option<&str>) -> anyhow::R
             .resizable(false)
             .focused(false)
             .build()?;
+        screen.settle(&win, pos);
         Ok(())
     })
 }
@@ -756,6 +827,18 @@ pub fn shows_a_capture(app: &AppHandle, ignoring: &str) -> bool {
 #[cfg(test)]
 mod preview_tests {
     use super::*;
+
+    #[test]
+    fn a_display_with_its_own_scale_is_measured_in_window_units() {
+        let bounds = ((1920.0, 0.0), (3840.0, 2160.0));
+        let points = Screen::new(bounds, None);
+        assert_eq!((points.origin, points.size), bounds);
+        let scaled = Screen::new(bounds, Some(1.5));
+        assert_eq!((scaled.origin, scaled.size), ((1280.0, 0.0), (2560.0, 1440.0)));
+        assert_eq!(scaled.centred(560.0, 440.0), (2280.0, 500.0));
+        // Larger than the display: the corner stays on it.
+        assert_eq!(scaled.centred(3000.0, 2000.0), (1280.0, 0.0));
+    }
 
     #[test]
     fn the_preview_sits_in_the_bottom_right_of_the_active_display() {

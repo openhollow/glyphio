@@ -239,6 +239,9 @@ impl InputInjector for Screen {
         self.x11_only("Scrolling another app")?;
         x11::post_scroll(delta)
     }
+    fn largest_scroll(&self) -> i32 {
+        i32::MAX
+    }
     fn cursor_position(&self) -> Option<(f64, f64)> {
         (self.session == Session::X11).then(x11::cursor_position).flatten()
     }

@@ -5,8 +5,8 @@
 //! `cfg(target_os)` plus the OS crates live only under this directory. The rest of the app asks
 //! [`current`] for the implementation, so the pure cores can be driven with [`fake`] in tests and
 //! a new OS is an additive directory (`docs/WINDOWS.md`, `docs/LINUX.md`). Targets without one
-//! get [`unsupported`], which compiles everywhere and refuses each call; `linux` reuses it for
-//! the capabilities it has not implemented yet.
+//! get [`unsupported`], which compiles everywhere and refuses each call; `linux` and `windows`
+//! reuse it for the capabilities they have not implemented yet.
 //!
 //! Geometry is in global points with a top-left origin, as before. Methods are synchronous; the
 //! capture worker and other threads call them directly, never the main thread's event loop.
@@ -23,6 +23,10 @@ use crate::capture::Shot;
 pub mod files;
 pub mod local_socket;
 pub mod reserved;
+#[cfg(any(target_os = "windows", test))]
+pub mod selection;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+pub mod titles;
 pub mod types;
 pub use types::{BrowserMeta, FrontWindow, PageGeometry, Progress};
 
@@ -32,6 +36,8 @@ pub mod linux;
 pub mod macos;
 #[cfg(not(target_os = "macos"))]
 pub mod unsupported;
+#[cfg(target_os = "windows")]
+pub mod windows;
 
 #[cfg(test)]
 pub mod fake;
@@ -98,6 +104,12 @@ pub trait WindowQuery: Send + Sync {
     fn focused_window_display(&self) -> Option<DisplayBounds>;
     fn display_bounds_under_cursor(&self) -> DisplayBounds;
     fn display_bounds_containing_point(&self, x: f64, y: f64) -> Option<DisplayBounds>;
+    /// Where displays differ in scale and global points are pixels (Windows): how many of them
+    /// make one of the units windows are placed in, on the display holding `(x, y)`. `None`
+    /// where the two are the same.
+    fn display_scale(&self, _x: f64, _y: f64) -> Option<f64> {
+        None
+    }
     /// Name of the application that currently has focus (empty if unknown).
     fn foreground_app_name(&self) -> String;
     /// Whether the user's session is locked or switched away (fast user switching), so
@@ -129,7 +141,14 @@ pub trait PageScript: Send {
 }
 
 pub trait InputInjector: Send + Sync {
+    /// Turn the wheel at the pointer by `delta` pixels (negative: down the page).
     fn post_scroll(&self, delta: i32) -> anyhow::Result<()>;
+    /// The most one [`InputInjector::post_scroll`] takes. macOS apps accept small deltas most
+    /// consistently; where a wheel only has whole clicks, a scroll cut into small pieces would
+    /// round each of them up to one.
+    fn largest_scroll(&self) -> i32 {
+        10
+    }
     fn cursor_position(&self) -> Option<(f64, f64)>;
     fn warp_cursor(&self, p: (f64, f64));
     fn send_paste(&self) -> anyhow::Result<()>;
@@ -237,6 +256,9 @@ pub trait ProcessControl: Send + Sync {
     fn engine_sidecar(&self) -> &'static str {
         "glyphio-engine"
     }
+    /// Tie a process just started to this one, so it cannot outlive it. Unix cleans up from the
+    /// recorded pid at the next launch instead.
+    fn adopt(&self, _pid: u32) {}
     /// This bundle's engine executable.
     fn bundled_engine_exe(&self) -> Option<PathBuf>;
 }
@@ -310,7 +332,11 @@ pub fn current() -> &'static Platform {
         {
             linux::platform()
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(target_os = "windows")]
+        {
+            windows::platform()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             unsupported::platform()
         }
@@ -369,7 +395,11 @@ pub fn managed_config_path() -> &'static str {
     {
         "/Library/Application Support/Glyphio/managed.toml"
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        r"C:\ProgramData\Glyphio\managed.toml"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         "/etc/glyphio/managed.toml"
     }

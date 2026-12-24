@@ -609,14 +609,19 @@ pub async fn scroll_capture_run(
     // Resolving the overlay's origin can fail, and the overlay is the only page that invoked
     // this command: an early `?` return would vanish into it and strand the capture. Every
     // failure from here reports itself.
-    let origin = (|| -> Result<(f64, f64), String> {
+    let selected = (|| -> Result<crate::platform::Rect, String> {
         // One overlay per display: the one that was dragged on is the one calling.
         let pos = window.outer_position().map_err(err)?;
+        let (px, py) = (f64::from(pos.x), f64::from(pos.y));
         let scale = window.scale_factor().map_err(err)?;
-        Ok((pos.x as f64 / scale + x, pos.y as f64 / scale + y))
+        // The page measures in window units; so do global points, unless they are pixels.
+        Ok(match crate::platform::current().windows.display_scale(px, py) {
+            Some(_) => (px + x * scale, py + y * scale, w * scale, h * scale),
+            None => (px / scale + x, py / scale + y, w, h),
+        })
     })();
-    let (gx, gy) = match origin {
-        Ok(origin) => origin,
+    let rect = match selected {
+        Ok(rect) => rect,
         Err(e) => {
             log::error!("capture (scrolling) failed: {e}");
             crate::windows::close_scroll_overlay(&app);
@@ -631,7 +636,7 @@ pub async fn scroll_capture_run(
     // Everything from here on has to report itself. The page that invoked this command is the
     // selection overlay, and it was closed four lines ago — a returned `Err` resolves into a
     // dead webview, so a capture that failed simply looked like a capture that never happened.
-    let outcome = match crate::capture::run_scrolling(&app, (gx, gy, w, h), None, crate::capture::ScrollTarget::Region).await {
+    let outcome = match crate::capture::run_scrolling(&app, rect, None, crate::capture::ScrollTarget::Region).await {
         Ok(scrolled) => {
             crate::capture::note_scroll_end(&app, scrolled.reason);
             let shot = scrolled.shot;

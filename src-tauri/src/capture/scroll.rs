@@ -47,8 +47,6 @@ const POINTER_SLACK: f64 = 24.0;
 const PAUSE_LIMIT: Duration = Duration::from_secs(30);
 /// Granularity of every wait in the loop, so an Esc lands well inside one frame time.
 const TICK: Duration = Duration::from_millis(40);
-/// Keep synthetic wheel deltas in the range accepted consistently by macOS clients.
-const MAX_SCROLL_DELTA: i32 = 10;
 
 /// Set by [`request_stop`], cleared at the start of every capture.
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -99,6 +97,10 @@ impl Job {
 pub trait ScrollDriver {
     fn capture(&mut self, rect: (f64, f64, f64, f64)) -> anyhow::Result<(RgbaImage, f64)>;
     fn scroll(&mut self, delta: i32) -> anyhow::Result<()>;
+    /// The most one [`ScrollDriver::scroll`] takes.
+    fn largest_scroll(&self) -> i32 {
+        10
+    }
     /// Move the content `delta_px` pixels of the captured image (negative: down the page), at
     /// `dpr` pixels per point. Wheel drivers send it as a run of small wheel events.
     fn scroll_by(&mut self, delta_px: i32, _dpr: f64) -> anyhow::Result<()> {
@@ -129,6 +131,10 @@ impl ScrollDriver for PlatformDriver {
 
     fn scroll(&mut self, delta: i32) -> anyhow::Result<()> {
         crate::platform::current().input.post_scroll(delta)
+    }
+
+    fn largest_scroll(&self) -> i32 {
+        crate::platform::current().input.largest_scroll()
     }
 
     fn aim(&mut self, point: (f64, f64)) {
@@ -555,8 +561,9 @@ fn progress_advanced(before: Option<Progress>, after: Option<Progress>) -> bool 
 }
 
 fn dispatch_scroll<D: ScrollDriver + ?Sized>(driver: &mut D, mut delta: i32) -> anyhow::Result<()> {
+    let most = driver.largest_scroll();
     while delta != 0 {
-        let step = delta.clamp(-MAX_SCROLL_DELTA, MAX_SCROLL_DELTA);
+        let step = delta.clamp(-most, most);
         driver.scroll(step)?;
         delta -= step;
     }
@@ -684,7 +691,7 @@ mod tests {
         }
 
         fn scroll(&mut self, delta: i32) -> anyhow::Result<()> {
-            assert!(delta.abs() <= MAX_SCROLL_DELTA);
+            assert!(delta.abs() <= self.largest_scroll());
             self.scrolls += 1;
             let distance = delta.unsigned_abs();
             self.offset = (self.offset + distance).min(self.page.height() - self.view_h);

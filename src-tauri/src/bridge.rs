@@ -60,8 +60,8 @@ pub fn start(app: &AppHandle) {
 
 async fn serve(app: AppHandle) -> anyhow::Result<()> {
     let path = app.state::<AppState>().paths.bridge_socket();
-    let listener = LocalListener::bind(&path)?;
-    log::info!("engine bridge listening on {}", path.display());
+    let mut listener = LocalListener::bind(&path)?;
+    log::info!("engine bridge listening on {}", crate::platform::local_socket::address(&path));
     loop {
         let stream = listener.accept().await?;
         let app = app.clone();
