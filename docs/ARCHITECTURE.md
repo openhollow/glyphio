@@ -302,8 +302,13 @@ page's `AXWebArea` wins wherever it sits in the chain (its frame against the win
 offset, so a nested scroller inside the page moves nothing), otherwise the nearest `AXScrollArea`
 answers from its vertical scroll bar. The owning browser's tree is kept warm on every ask and
 released by the existing cooldown. Everywhere else, or when nothing answers, it is `None` and the
-loop uses pixel comparison alone. The arithmetic is pure (`platform::types::Progress`). For now
-the loop only logs whether the page advanced; stop reasons use it in SCROLL-03.
+loop uses pixel comparison alone. The arithmetic is pure (`platform::types::Progress`).
+
+Before the first frame of a whole-page capture, `scroll/aim.rs` finds a point whose wheel events
+move the page and not a panel in it. With a measured position it tries points until that position
+moves. Without one, or with one that only describes the window (at its start and its end at once,
+as Chrome can report), it scrolls a little at both margins and the middle and takes the point that
+moves the largest part of the window.
 
 ### Scroll stop reasons and settling
 

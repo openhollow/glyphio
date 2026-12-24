@@ -273,10 +273,12 @@ fn aimed_capture<D: ScrollDriver, C: LoopControl>(
     if job.find_scroller && !aim::find_scroller(driver, ctl, job.rect)? {
         anyhow::bail!(aim::NO_SCROLLER);
     }
-    let start = if job.from_top { aim::to_top(driver, ctl, job.rect)? } else { None };
+    let start = if job.from_top { Some(aim::to_top(driver, ctl, job.rect)?) } else { None };
     let result = capture_loop(job, driver, ctl);
-    if let Some(offset) = start {
-        if let Err(e) = aim::seek(driver, ctl, job.rect, offset, 1.0) {
+    if let Some(start) = start {
+        // The capture ends with the last rows of its picture in view.
+        let at = result.as_ref().ok().map(|o| f64::from(o.shot.height) / o.shot.dpr - job.rect.3);
+        if let Err(e) = aim::go_back(driver, ctl, job.rect, start, at) {
             log::info!("scrolling capture: could not return the page to where it was: {e:#}");
         }
     }
