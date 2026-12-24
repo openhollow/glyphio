@@ -59,10 +59,10 @@ impl CaptureMode {
     }
 }
 
-impl TryFrom<&str> for CaptureMode {
-    type Error = String;
+impl std::str::FromStr for CaptureMode {
+    type Err = String;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "visible" => Ok(Self::Visible),
             "snip" => Ok(Self::Snip),
@@ -191,7 +191,14 @@ impl Default for Lifecycle {
 
 impl Lifecycle {
     pub fn begin(&mut self, requested: CaptureMode) -> Result<CaptureToken, CaptureInProgress> {
-        self.begin_at(requested, Instant::now())
+        let now = Instant::now();
+        let token = self.begin_at(requested, now)?;
+        if let Phase::Active { deadline, .. } = &mut self.phase {
+            if crate::platform::current().capturer.may_ask() {
+                *deadline = (*deadline).max(now + SELECTION_BUDGET);
+            }
+        }
+        Ok(token)
     }
 
     pub fn begin_at(
@@ -720,9 +727,9 @@ mod tests {
 
     #[test]
     fn capture_mode_is_validated_once_at_the_string_boundary() {
-        assert_eq!(CaptureMode::try_from("frontWindow"), Ok(CaptureMode::FrontWindow));
+        assert_eq!("frontWindow".parse(), Ok(CaptureMode::FrontWindow));
         assert_eq!(
-            CaptureMode::try_from("front-window"),
+            "front-window".parse::<CaptureMode>(),
             Err("unknown capture mode: front-window".into())
         );
     }

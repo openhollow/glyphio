@@ -432,6 +432,7 @@ pub fn run() {
             commands::accessibility_status,
             commands::secure_input_status,
             commands::engine_exhausted,
+            commands::engine_blocked,
             commands::open_accessibility_settings,
             commands::restart_engine,
             commands::screen_recording_status,

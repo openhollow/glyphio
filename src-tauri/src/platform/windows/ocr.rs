@@ -69,7 +69,7 @@ fn text_line(text: String, words: &[[f64; 4]], (w, h): (f64, f64)) -> Option<Tex
         right = right.max(x + ww);
         bottom = bottom.max(y + wh);
     }
-    (!text.trim().is_empty()).then(|| TextLine {
+    (!text.trim().is_empty()).then_some(TextLine {
         text,
         x: left / w,
         y: top / h,

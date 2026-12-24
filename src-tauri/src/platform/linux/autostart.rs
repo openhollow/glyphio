@@ -68,7 +68,7 @@ impl LoginItem for XdgEntry {
 
 /// Whether `program` will still be there at the next login. An AppImage's own mount and the
 /// temp folder vanish; everything else is taken at its word.
-fn launchable(program: &Path) -> bool {
+pub(super) fn launchable(program: &Path) -> bool {
     let text = program.to_string_lossy();
     !(text.contains("/.mount_") || program.starts_with(std::env::temp_dir()))
 }
@@ -91,7 +91,7 @@ fn entry_for(program: &Path) -> Option<String> {
 /// One `Exec` argument, quoted per the Desktop Entry spec: inside double quotes `"`, `` ` ``,
 /// `$` and `\` take a backslash, `%` is doubled, and then every backslash is doubled again for
 /// the file's own string escaping.
-fn quote_exec_argument(arg: &str) -> Option<String> {
+pub(super) fn quote_exec_argument(arg: &str) -> Option<String> {
     if arg.contains(['\n', '\r']) {
         return None;
     }

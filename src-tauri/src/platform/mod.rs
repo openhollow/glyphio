@@ -60,6 +60,11 @@ pub enum PermissionKind {
 }
 
 pub trait ScreenCapturer: Send + Sync {
+    /// Whether the desktop may put a question or its own picker in front of any capture, so that
+    /// even one that needs no choice waits for the user.
+    fn may_ask(&self) -> bool {
+        false
+    }
     /// The display under the cursor.
     fn visible(&self) -> anyhow::Result<Shot>;
     /// The frontmost window not owned by Glyphio.
@@ -156,6 +161,10 @@ pub trait InputInjector: Send + Sync {
     /// round each of them up to one.
     fn largest_scroll(&self) -> i32 {
         10
+    }
+    /// Whether other apps can be scrolled at all, asked before the user drags an area to scroll.
+    fn can_scroll(&self) -> anyhow::Result<()> {
+        Ok(())
     }
     fn cursor_position(&self) -> Option<(f64, f64)>;
     fn warp_cursor(&self, p: (f64, f64));
@@ -258,6 +267,13 @@ pub trait AppShell: Send + Sync {
     fn follow_user_across_spaces(&self, win: &tauri::WebviewWindow);
 }
 
+/// Why the engine can't run, and the commands that fix it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct EngineBlocked {
+    pub reason: String,
+    pub commands: Vec<String>,
+}
+
 pub trait ProcessControl: Send + Sync {
     /// Executable path of a live process, or `None` if the pid is not running.
     fn exe_path(&self, pid: u32) -> Option<PathBuf>;
@@ -268,6 +284,11 @@ pub trait ProcessControl: Send + Sync {
     /// The engine sidecar this session needs, as named in the bundle.
     fn engine_sidecar(&self) -> &'static str {
         "glyphio-engine"
+    }
+    /// What keeps the engine from working here, when only the person can change it. Starting the
+    /// engine anyway would crash it.
+    fn engine_blocked(&self) -> Option<EngineBlocked> {
+        None
     }
     /// Tie a process just started to this one, so it cannot outlive it. Unix cleans up from the
     /// recorded pid at the next launch instead.

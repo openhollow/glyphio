@@ -24,6 +24,7 @@ use crate::autostart::{Migration, Outcome};
 use crate::capture::Shot;
 
 mod autostart;
+mod entry;
 mod install;
 mod ocr;
 mod portal;
@@ -125,7 +126,9 @@ impl Screen {
     fn x11_only(&self, what: &str) -> anyhow::Result<()> {
         match self.session {
             Session::X11 => Ok(()),
-            Session::Wayland => Err(anyhow!("{what} isn't available on Wayland; use region capture instead")),
+            Session::Wayland => Err(anyhow!(
+                "{what} isn't available on Wayland. For a web page, use Glyphio's browser extension; otherwise capture a region"
+            )),
         }
     }
 }
@@ -137,6 +140,9 @@ fn shot(img: RgbaImage, title: String) -> Shot {
 }
 
 impl ScreenCapturer for Screen {
+    fn may_ask(&self) -> bool {
+        self.session == Session::Wayland
+    }
     fn visible(&self) -> anyhow::Result<Shot> {
         match self.session {
             Session::X11 => Ok(shot(x11::display_under_cursor()?.0, String::new())),
@@ -145,7 +151,10 @@ impl ScreenCapturer for Screen {
         }
     }
     fn front_window(&self, with_browser_details: bool) -> anyhow::Result<Shot> {
-        self.x11_only("Capturing the front window")?;
+        if self.session == Session::Wayland {
+            // It won't say which window is in front, so the user points at one.
+            return self.pick(PickKind::Window);
+        }
         let win = x11::front_window()?;
         let browser = if with_browser_details {
             crate::platform::current().inspector.browser_meta(win.pid, &win.app_name)
@@ -241,6 +250,9 @@ impl InputInjector for Screen {
     }
     fn largest_scroll(&self) -> i32 {
         i32::MAX
+    }
+    fn can_scroll(&self) -> anyhow::Result<()> {
+        self.x11_only("Scrolling capture")
     }
     fn cursor_position(&self) -> Option<(f64, f64)> {
         (self.session == Session::X11).then(x11::cursor_position).flatten()
@@ -342,6 +354,7 @@ mod tests {
         assert!(err.contains("Wayland"), "{err}");
         assert!(s.frontmost_window().is_err());
         assert!(s.post_scroll(-100).is_err());
+        assert!(s.can_scroll().is_err());
         assert!(!s.can_send_paste());
         assert!(s.cursor_position().is_none());
     }

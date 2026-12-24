@@ -74,7 +74,7 @@ pub fn reconcile_at_launch(item: &mut impl LoginItem, want: bool) -> Outcome {
         Status::Enabled => Outcome::Unchanged,
         Status::RequiresApproval => Outcome::NeedsApproval,
         Status::NotFound => Outcome::Failed(
-            "macOS can't register this copy of Glyphio as a login item — move it to Applications"
+            "this copy of Glyphio can't start at login from where it is; move it to a permanent folder, such as Applications on a Mac"
                 .into(),
         ),
         Status::NotRegistered => apply_setting(item, true),

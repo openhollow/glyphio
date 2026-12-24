@@ -213,8 +213,10 @@ function renderShell() {
     </div>
     <div class="ax-banner" id="engine-banner">
       <div class="ax-text">
-        <strong>The expansion engine stopped after repeated crashes.</strong>
-        <p>Text expansion is off until it restarts. <button type="button" id="engine-restart">Restart engine</button></p>
+        <strong id="engine-title"></strong>
+        <p id="engine-why"></p>
+        <pre id="engine-commands" hidden></pre>
+        <p><button type="button" id="engine-restart">Restart engine</button></p>
       </div>
     </div>
     <div class="body">
@@ -310,13 +312,23 @@ function applySecureInput(holder) {
   if (holder) document.getElementById('si-holder').textContent = holder;
 }
 
-// The engine is left stopped when its respawn budget is spent; offer the one-click recovery.
-function applyEngineStopped(stopped) {
+// The engine is left stopped when its respawn budget is spent or the system doesn't let it work;
+// say which, and offer the one-click restart.
+async function applyEngineStopped(stopped) {
+  const blocked = stopped ? await invoke('engine_blocked') : null;
+  const commands = blocked?.commands ?? [];
+  document.getElementById('engine-title').textContent = blocked
+    ? 'Text expansion is not set up on this computer.'
+    : 'The expansion engine stopped after repeated crashes.';
+  document.getElementById('engine-why').textContent = blocked?.reason ?? 'Text expansion is off until it restarts.';
+  const list = document.getElementById('engine-commands');
+  list.textContent = commands.join('\n');
+  list.hidden = !commands.length;
   document.getElementById('engine-banner')?.classList.toggle('show', Boolean(stopped));
 }
 
 async function wireEngineStatus() {
-  applyEngineStopped(await invoke('engine_exhausted'));
+  await applyEngineStopped(await invoke('engine_exhausted'));
   await listen('engine-status', (e) => applyEngineStopped(e.payload));
   document.getElementById('engine-restart')?.addEventListener('click', async () => {
     try {
@@ -1561,12 +1573,6 @@ function updatesSection() {
       case 'download':
         status.textContent = `Version ${result.version} is available. This copy can't replace itself, so download the new one:`;
         action.append(el('code', { className: 'update-command', textContent: result.url }));
-        break;
-      case 'managedElsewhere':
-        // Homebrew owns this install; self-updating would leave brew's records wrong.
-        status.innerHTML = `Version ${escapeHtml(result.version)} is available. This copy was ` +
-          `installed with Homebrew, so update it the same way:`;
-        action.append(el('code', { className: 'update-command', textContent: result.command }));
         break;
       default:
         status.textContent = 'Could not check for updates right now.';

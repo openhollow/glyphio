@@ -214,7 +214,7 @@ impl From<crate::settings::CaptureDelivery> for Delivery {
 /// `delivery` is where the result should go; `None` follows the user's setting. It is settled
 /// here, once, so a capture that takes a while can't change its mind halfway through.
 pub fn trigger(app: &AppHandle, mode: &str, delivery: Option<Delivery>) -> anyhow::Result<()> {
-    let mode = CaptureMode::try_from(mode).map_err(anyhow::Error::msg)?;
+    let mode: CaptureMode = mode.parse().map_err(anyhow::Error::msg)?;
     trigger_mode(app, mode, delivery, false)
 }
 
@@ -305,6 +305,7 @@ fn capture_request(
     whole_window: bool,
 ) -> anyhow::Result<()> {
     if mode == CaptureMode::Scrolling {
+        platform::current().input.can_scroll()?;
         // The region is dragged first; the overlay carries the decision back with the rect.
         let app2 = app.clone();
         return on_main(app, move || {

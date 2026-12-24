@@ -52,8 +52,8 @@ From Linux or macOS, `cargo clippy --target x86_64-pc-windows-msvc` type-checks 
 
 ## Still to check by hand
 
-- Two displays at different scales: picking across them, and where the palette, preview and
-  editor open.
+- Where the palette, preview and editor open with two displays at different scales. Captures
+  across them are tested for every package (`scripts/smoke-displays.py`).
 - Scrolling Page in Chrome, Edge and Firefox to the end of a long page.
 - Text selection from an image in the editor.
 - An update from one installed version to the next.
