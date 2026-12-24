@@ -71,6 +71,19 @@ def engines(folder):
     return found
 
 
+def report(data):
+    """What there is to go on after a failure."""
+    for log in (data / "logs").glob("*.log"):
+        print(f"--- {log.name}\n" + "\n".join(log.read_text("utf-8", "replace").splitlines()[-80:]))
+    if WINDOWS:
+        for title, query in (
+            ("processes", "Get-CimInstance Win32_Process -Filter \"Name like 'glyphio%'\" | Format-List ProcessId,ParentProcessId,CommandLine,ExecutablePath"),
+            ("crashes", "Get-WinEvent -MaxEvents 5 -FilterHashtable @{LogName='Application'; ProviderName='Application Error','Windows Error Reporting'} | Format-List TimeCreated,Message"),
+        ):
+            done = subprocess.run(["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True)
+            print(f"--- {title}\n{done.stdout.strip()}\n{done.stderr.strip()}")
+
+
 def type_keys(text):
     if not WINDOWS:
         subprocess.run(["xdotool", "type", "--delay", "60", text], check=True)
@@ -107,10 +120,15 @@ def main():
     (data / "settings.json").write_text(json.dumps({"onboardingCompleted": True}))
     # The first run makes the stores; the trigger is added while the app is closed.
     first = subprocess.Popen([exe, "--at-login"])
-    until("the app starts and makes its stores", lambda: rows(data / "snippets.db", "SELECT 1 FROM sqlite_master WHERE name='snippets'"))
-    until("the engine starts", lambda: len(engines(folder)) >= 2)
-    first.kill()
-    first.wait()
+    try:
+        until("the app starts and makes its stores", lambda: rows(data / "snippets.db", "SELECT 1 FROM sqlite_master WHERE name='snippets'"))
+        until("the engine starts", lambda: len(engines(folder)) >= 2)
+    except SystemExit:
+        report(data)
+        raise
+    finally:
+        first.kill()
+        first.wait()
     if WINDOWS:
         until("the engine ends with an app that was killed", lambda: not engines(folder), 10)
     with sqlite3.connect(data / "snippets.db") as c:
@@ -156,8 +174,7 @@ def main():
         if min(width, height) < 100 or size < 1000:
             raise SystemExit("FAILED: the capture is empty")
     except BaseException:
-        for log in (data / "logs").glob("*.log"):
-            print(f"--- {log.name}\n" + "\n".join(log.read_text("utf-8", "replace").splitlines()[-60:]))
+        report(data)
         raise
     finally:
         if sink and sink.poll() is None:
