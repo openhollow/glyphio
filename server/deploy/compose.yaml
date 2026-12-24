@@ -1,7 +1,7 @@
 # Glyphio sync server, stand-alone. Uses the published image and gets its own HTTPS
 # certificate; nothing else to install. Full guide: server/DEPLOY.md.
 #
-#   curl -fsSLO https://raw.githubusercontent.com/glyphiohq/glyphio/main/server/deploy/compose.yaml
+#   curl -fsSLO https://raw.githubusercontent.com/openhollow/glyphio/main/server/deploy/compose.yaml
 #   echo "DOMAIN=sync.example.com" > .env      # a DNS name pointing at this host
 #   docker compose up -d
 #
@@ -20,7 +20,7 @@ name: glyphio
 
 services:
   glyphio-server:
-    image: ghcr.io/glyphiohq/glyphio-server:${GLYPHIO_VERSION:-latest}
+    image: ghcr.io/openhollow/glyphio-server:${GLYPHIO_VERSION:-latest}
     restart: unless-stopped
     environment:
       STORAGE: sqlite

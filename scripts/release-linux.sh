@@ -74,7 +74,7 @@ if [[ "$UPDATER" == true && -f "$OUT.AppImage" ]]; then
     const entry = { [`linux-${arch}`]: { signature: fs.readFileSync(sigPath, "utf8").trim(), url } };
     fs.writeFileSync("dist/latest-linux.json", JSON.stringify(entry, null, 2) + "\n");
   ' "$ARCH" "$(ls "$BUNDLE"/appimage/*.AppImage.sig)" \
-    "https://github.com/glyphiohq/glyphio/releases/download/v${VERSION}/$(basename "$OUT").AppImage"
+    "https://github.com/openhollow/glyphio/releases/download/v${VERSION}/$(basename "$OUT").AppImage"
 else
   log "no updater entry (TAURI_SIGNING_PRIVATE_KEY is not set)"
 fi

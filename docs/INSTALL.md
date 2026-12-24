@@ -14,7 +14,7 @@ release.
 ## macOS: DMG from GitHub Releases
 
 1. Download `Glyphio_<version>_universal.dmg` from
-   [Releases](https://github.com/glyphiohq/glyphio/releases). It runs natively on both
+   [Releases](https://github.com/openhollow/glyphio/releases). It runs natively on both
    Apple Silicon and Intel Macs with macOS 14 (Sonoma) or later. Releases up to 1.2.4 were
    Apple Silicon only and are named `_aarch64.dmg`.
 2. Verify the checksum against the one in the release notes:
@@ -48,7 +48,7 @@ there at once.
 ## Windows
 
 1. Download `Glyphio_<version>_x64-setup.exe` from
-   [Releases](https://github.com/glyphiohq/glyphio/releases) and run it. It installs for your
+   [Releases](https://github.com/openhollow/glyphio/releases) and run it. It installs for your
    account only and never asks for an administrator.
 2. SmartScreen says the publisher is unknown, because Glyphio has no Windows certificate. Choose
    **More info**, then **Run anyway**. This happens once.
@@ -98,7 +98,7 @@ glyphio --open palette              # history, clipboard
 No Gatekeeper involvement at all, because you built it.
 
 ```bash
-git clone https://github.com/glyphiohq/glyphio.git
+git clone https://github.com/openhollow/glyphio.git
 cd glyphio
 npm install
 npm run engine        # build + sign the expansion engine sidecar

@@ -22,7 +22,7 @@ FROM debian:bookworm-slim AS runtime
 # Clients check this before syncing; bump it with sync-proto's VERSION.
 LABEL org.opencontainers.image.title="glyphio-server" \
       org.opencontainers.image.description="Glyphio sync server (self-hostable, SQLite by default)" \
-      org.opencontainers.image.source="https://github.com/glyphiohq/glyphio" \
+      org.opencontainers.image.source="https://github.com/openhollow/glyphio" \
       org.opencontainers.image.licenses="Apache-2.0" \
       io.glyphio.protocol="v1"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \

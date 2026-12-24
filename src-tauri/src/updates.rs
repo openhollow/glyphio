@@ -22,7 +22,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::UpdaterExt;
 
 /// Where every release is published.
-const DOWNLOADS: &str = "https://github.com/glyphiohq/glyphio/releases/latest";
+const DOWNLOADS: &str = "https://github.com/openhollow/glyphio/releases/latest";
 
 /// What a check found, for the settings pane to render.
 #[derive(Debug, Clone, serde::Serialize)]

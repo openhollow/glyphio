@@ -15,7 +15,7 @@ certificate on its own. For single sign-on, enterprise and managed-client setups
 ## Install: three commands
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/glyphiohq/glyphio/main/server/deploy/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/openhollow/glyphio/main/server/deploy/compose.yaml
 echo "DOMAIN=sync.example.com" > .env
 docker compose up -d
 ```

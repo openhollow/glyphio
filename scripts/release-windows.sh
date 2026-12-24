@@ -52,7 +52,7 @@ if [[ "$UPDATER" == true ]]; then
     const entry = { "windows-x86_64": { signature: fs.readFileSync(sigPath, "utf8").trim(), url } };
     fs.writeFileSync("dist/latest-windows.json", JSON.stringify(entry, null, 2) + "\n");
   ' "$(ls "$BUNDLE"/nsis/*-setup.exe.sig)" \
-    "https://github.com/glyphiohq/glyphio/releases/download/v${VERSION}/$OUT-setup.exe"
+    "https://github.com/openhollow/glyphio/releases/download/v${VERSION}/$OUT-setup.exe"
 else
   log "no updater entry (TAURI_SIGNING_PRIVATE_KEY is not set)"
 fi
