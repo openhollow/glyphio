@@ -140,6 +140,9 @@ fn shot(img: RgbaImage, title: String) -> Shot {
 }
 
 impl ScreenCapturer for Screen {
+    fn may_ask(&self) -> bool {
+        self.session == Session::Wayland
+    }
     fn visible(&self) -> anyhow::Result<Shot> {
         match self.session {
             Session::X11 => Ok(shot(x11::display_under_cursor()?.0, String::new())),

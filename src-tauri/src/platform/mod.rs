@@ -60,6 +60,11 @@ pub enum PermissionKind {
 }
 
 pub trait ScreenCapturer: Send + Sync {
+    /// Whether the desktop may put a question or its own picker in front of any capture, so that
+    /// even one that needs no choice waits for the user.
+    fn may_ask(&self) -> bool {
+        false
+    }
     /// The display under the cursor.
     fn visible(&self) -> anyhow::Result<Shot>;
     /// The frontmost window not owned by Glyphio.

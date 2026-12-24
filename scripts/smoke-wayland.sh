@@ -22,7 +22,7 @@ until_ok() { # <seconds> <what> <command...>
 }
 
 sudo modprobe uinput
-sudo apt-get install -y -q "$DEB" sway seatd wl-clipboard python3-evdev python3-gi gir1.2-gtk-3.0 >/dev/null
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$DEB" sway seatd wl-clipboard python3-evdev python3-gi gir1.2-gtk-3.0 >/dev/null
 [ "$(stat -c %G:%a /dev/uinput)" = input:660 ] || fail "the package gives /dev/uinput to the input group ($(stat -c %G:%a /dev/uinput))"
 echo "ok: the package gives /dev/uinput to the input group"
 

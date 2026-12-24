@@ -5,7 +5,18 @@ on:
     paths: [.github/workflows/wayland.yml]
 permissions:
   contents: read
+  actions: read
 jobs:
+  typing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh run download 51616979064 -n linux-packages -D dist -R ${{ github.repository }}
+          sudo apt-get update -q | tail -1
+          bash scripts/smoke-wayland.sh dist/*.deb
   plasma:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -18,7 +29,7 @@ jobs:
       - name: Plasma 6
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          mkdir w && cd w && gh release download v1.3.0 -R ${{ github.repository }} -p '*.deb'
+          mkdir w && cd w && gh run download 51616979064 -n linux-packages -R ${{ github.repository }}
           cat > in.sh <<'P'
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -q >/dev/null
@@ -28,7 +39,7 @@ jobs:
           su u -s /bin/bash -c "dbus-run-session -- timeout -k 5 150 bash /w/sess.sh"
           P
           cat > sess.sh <<'P'
-          export XDG_RUNTIME_DIR=/tmp/xr XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 QT_FORCE_STDERR_LOGGING=1 LANG=C.UTF-8
+          export XDG_RUNTIME_DIR=/tmp/xr XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 QT_FORCE_STDERR_LOGGING=1 KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 EGL_LOG_LEVEL=debug LANG=C.UTF-8
           mkdir -m 700 $XDG_RUNTIME_DIR; cd ~
           n=0
           for try in "X=1" "KWIN_COMPOSE=O2" "KWIN_COMPOSE=O2 LIBGL_ALWAYS_SOFTWARE=1" "KWIN_COMPOSE=O2ES GALLIUM_DRIVER=llvmpipe"; do
@@ -51,7 +62,10 @@ jobs:
           timeout 25 glyphio --capture visible --silent; echo "capture said $?"; sleep 6
           find ~ -name '*.png' | xargs -r file
           i=0; find ~ -name '*.png' | while read f; do i=$((i+1)); cp "$f" /w/p$i.png; done
-          tail -30 ~/.local/state/Glyphio/glyphio.log
+          grep -i 'capture\|portal' ~/.local/state/Glyphio/glyphio.log
+          timeout 9 qdbus6 org.kde.KWin /KWin supportInformation 2>&1 | grep -i -A8 'compositing\|opengl' | head -30
+          timeout 9 gdbus call --session --dest org.kde.KWin --object-path /KWin --method org.kde.KWin.supportInformation | sed 's/\\n/\n/g' | grep -i -A8 'compositing\|opengl' | head -30
+          for f in /w/kwin?.log; do echo "== $f"; grep -v pipewire $f | head -20; done
           P
           timeout 420 docker run --rm --privileged -v /dev:/dev -v $PWD:/w ubuntu:26.04 bash /w/in.sh || true
           for l in pk xdp g; do echo "=== $l"; tail -25 $l.log; done

@@ -191,7 +191,14 @@ impl Default for Lifecycle {
 
 impl Lifecycle {
     pub fn begin(&mut self, requested: CaptureMode) -> Result<CaptureToken, CaptureInProgress> {
-        self.begin_at(requested, Instant::now())
+        let now = Instant::now();
+        let token = self.begin_at(requested, now)?;
+        if let Phase::Active { deadline, .. } = &mut self.phase {
+            if crate::platform::current().capturer.may_ask() {
+                *deadline = (*deadline).max(now + SELECTION_BUDGET);
+            }
+        }
+        Ok(token)
     }
 
     pub fn begin_at(
