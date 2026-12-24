@@ -184,6 +184,24 @@ pub fn current_identity() -> String {
         .unwrap_or_default()
 }
 
+/// Whether the last grant was to another copy: one in another place, or signed differently.
+fn grantee_changed(settings: &Settings, path: &str, requirement: Option<&str>) -> bool {
+    let differs = |recorded: &str, now: &str| !recorded.is_empty() && recorded != now;
+    differs(&settings.permission_grant_identity, path)
+        || requirement.is_some_and(|r| differs(&settings.permission_grant_requirement, r))
+}
+
+/// Remember who holds the grant. True when that is news worth saving.
+fn record_grantee(settings: &mut Settings, path: String, requirement: Option<String>) -> bool {
+    let requirement = requirement.unwrap_or_default();
+    if settings.permission_grant_identity == path && settings.permission_grant_requirement == requirement {
+        return false;
+    }
+    settings.permission_grant_identity = path;
+    settings.permission_grant_requirement = requirement;
+    true
+}
+
 fn observe(
     perms: &dyn Permissions,
     kind: Kind,
@@ -200,13 +218,12 @@ fn observe(
             perms.screen_recording_granted() || (was_prompted && perms.screen_recording_probe())
         }
     };
-    let identity = &settings.permission_grant_identity;
     Observation {
         usable,
         prompted: was_prompted,
         returned_from_settings: session.returned(kind),
         says_enabled: session.says_enabled(kind, now),
-        identity_changed: !identity.is_empty() && *identity != current_identity(),
+        identity_changed: grantee_changed(settings, &current_identity(), perms.code_requirement().as_deref()),
     }
 }
 
@@ -275,9 +292,9 @@ fn refresh(app: &AppHandle) -> Status {
     let previous = state.permissions.last.lock().unwrap().replace(now);
     if now.accessibility == Grant::Granted || now.screen_recording == Grant::Granted {
         let identity = current_identity();
+        let requirement = crate::platform::current().permissions.code_requirement();
         let mut settings = state.settings.lock().unwrap();
-        if settings.permission_grant_identity != identity {
-            settings.permission_grant_identity = identity;
+        if record_grantee(&mut settings, identity, requirement) {
             if let Err(e) = settings.save(&state.paths.settings_json) {
                 log::warn!("could not record the permission identity: {e}");
             }
@@ -483,5 +500,19 @@ mod tests {
         assert!(session.says_enabled(Kind::Accessibility, t0 + SETTLE_AFTER_SETTINGS + Duration::from_secs(1)));
         session.clear(Kind::Accessibility);
         assert!(!session.says_enabled(Kind::Accessibility, t0 + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_grant_belongs_to_one_place_and_one_signature() {
+        let mut s = Settings::default();
+        let signed = |cert: &str| Some(format!("identifier \"io.glyphio.app\" and certificate leaf = H\"{cert}\""));
+        assert!(!grantee_changed(&s, "/A", signed("aa").as_deref()), "nothing recorded yet");
+        assert!(record_grantee(&mut s, "/A".into(), signed("aa")));
+        assert!(!record_grantee(&mut s, "/A".into(), signed("aa")));
+        assert!(!grantee_changed(&s, "/A", signed("aa").as_deref()));
+        assert!(grantee_changed(&s, "/B", signed("aa").as_deref()));
+        assert!(grantee_changed(&s, "/A", signed("bb").as_deref()));
+        // A platform, or a moment, that cannot say is no evidence of a change.
+        assert!(!grantee_changed(&s, "/A", None));
     }
 }

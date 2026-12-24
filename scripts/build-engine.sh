@@ -4,7 +4,8 @@
 # expects it, and sign it with the stable dev identity so the macOS Accessibility grant survives.
 #
 # On Linux it builds two engines instead, because espanso chooses X11 or Wayland when it is
-# compiled: `glyphio-engine` and `glyphio-engine-wayland`. Nothing is signed there.
+# compiled: `glyphio-engine` and `glyphio-engine-wayland`. On Windows (in Git Bash) it builds one.
+# Nothing is signed on either.
 #
 # Usage:  scripts/build-engine.sh                        # debug build (for `npm run dev`)
 #         scripts/build-engine.sh --release              # release build for this Mac
@@ -46,6 +47,18 @@ if [[ "$(uname -s)" == "Linux" ]]; then
       install -m 755 "$REPO_ROOT/espanso/target/$PROFILE_DIR/espanso" "$REPO_ROOT/src-tauri/target/$PROFILE_DIR/$name"
     fi
   done
+  exit 0
+fi
+
+if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
+  log "Building engine ($PROFILE_DIR, Windows)…"
+  build
+  mkdir -p "$REPO_ROOT/src-tauri/binaries"
+  cp "$REPO_ROOT/espanso/target/$PROFILE_DIR/espanso.exe" "$REPO_ROOT/src-tauri/binaries/glyphio-engine-$TRIPLE.exe"
+  log "Copied → src-tauri/binaries/glyphio-engine-$TRIPLE.exe"
+  if [[ -d "$REPO_ROOT/src-tauri/target/$PROFILE_DIR" ]]; then
+    cp "$REPO_ROOT/espanso/target/$PROFILE_DIR/espanso.exe" "$REPO_ROOT/src-tauri/target/$PROFILE_DIR/glyphio-engine.exe"
+  fi
   exit 0
 fi
 

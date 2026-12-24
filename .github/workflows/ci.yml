@@ -95,11 +95,10 @@ jobs:
       - name: Build
         run: cargo build --manifest-path src-tauri/Cargo.toml --lib --release
 
-  # There is no Windows app yet (docs/WINDOWS.md), but the shared code has to stay portable so
-  # one can be added as a directory under src/platform. On Windows every capability is the
-  # `unsupported` stub; this job proves the rest of the app type-checks against it.
+  # The Windows app: the whole workspace linted and tested on Windows, where the platform's own
+  # tests read the screen, the clipboard, the registry and named pipes for real.
   app-windows:
-    name: App (Windows type-check)
+    name: App (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
@@ -116,11 +115,11 @@ jobs:
           set -euo pipefail
           triple=$(rustc -vV | sed -n 's/^host: //p')
           mkdir -p src-tauri/binaries
-          for name in glyphio-engine glyphio-ocr; do
-            : > "src-tauri/binaries/${name}-${triple}.exe"
-          done
+          : > "src-tauri/binaries/glyphio-engine-${triple}.exe"
       - name: Clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace
       # `node --test` expands the glob itself, which needs Node 21 or later.
       - uses: actions/setup-node@v4
         with:
@@ -128,8 +127,7 @@ jobs:
       - name: UI behavioral tests
         run: npm test
 
-  # Linux is being built up under src/platform/linux (docs/LINUX.md). This job builds and tests
-  # the whole app there, so the Linux pieces and the shared code stay green as they land.
+  # The Linux app (docs/LINUX.md), built and tested whole.
   app-linux:
     name: App (Linux)
     runs-on: ubuntu-24.04
@@ -152,7 +150,7 @@ jobs:
           set -euo pipefail
           triple=$(rustc -vV | sed -n 's/^host: //p')
           mkdir -p src-tauri/binaries
-          for name in glyphio-engine glyphio-ocr; do
+          for name in glyphio-engine glyphio-engine-wayland; do
             printf '#!/bin/sh\necho "CI placeholder, not a real sidecar" >&2\nexit 1\n' > "src-tauri/binaries/${name}-${triple}"
             chmod +x "src-tauri/binaries/${name}-${triple}"
           done
@@ -187,15 +185,16 @@ jobs:
 
       # release.sh refuses to build on version drift; checking it here means a mismatched
       # version is caught on the PR that introduced it, not by the maintainer mid-release.
-      - name: Versions agree across package.json, tauri.conf.json and Cargo.toml
+      - name: Versions agree across package.json, tauri.conf.json, Cargo.toml and the extension
         run: |
           set -euo pipefail
           pkg=$(node -p "require('./package.json').version")
           tauri=$(node -p "require('./src-tauri/tauri.conf.json').version")
           cargo=$(perl -ne 'if (/^version = "([^"]+)"/) { print $1; exit }' src-tauri/Cargo.toml)
-          echo "package.json=$pkg tauri.conf.json=$tauri Cargo.toml=$cargo"
-          [ "$pkg" = "$tauri" ] && [ "$pkg" = "$cargo" ] || {
-            echo "::error::version drift between package.json, tauri.conf.json and Cargo.toml"
+          ext=$(node -p "require('./extension/manifest.json').version")
+          echo "package.json=$pkg tauri.conf.json=$tauri Cargo.toml=$cargo extension=$ext"
+          [ "$pkg" = "$tauri" ] && [ "$pkg" = "$cargo" ] && [ "$pkg" = "$ext" ] || {
+            echo "::error::version drift between package.json, tauri.conf.json, Cargo.toml and extension/manifest.json"
             exit 1
           }
 
@@ -204,6 +203,9 @@ jobs:
 
       - name: Shell scripts parse
         run: for f in scripts/*.sh; do bash -n "$f" || exit 1; done
+
+      - name: Another signing certificate is refused
+        run: bash scripts/check-signing-identity.test.sh
 
       # The updater's public key must be present and must not be the placeholder, or shipped
       # builds silently lose their ability to verify an update.

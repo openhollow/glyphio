@@ -13,7 +13,7 @@
 # darwin-aarch64 and darwin-x86_64 against it, and nobody has to pick a download.
 #
 # Version has ONE source of truth: package.json. This script propagates it to
-# src-tauri/tauri.conf.json and src-tauri/Cargo.toml, refuses to build if the three ever
+# src-tauri/tauri.conf.json, src-tauri/Cargo.toml and extension/manifest.json, refuses to build if they ever
 # disagree, and leaves exactly ONE distributable artifact: dist/Glyphio_<version>_<arch>.dmg,
 # where <arch> is `universal` (or this Mac's arch with --native). Everything under the bundle
 # directory is intermediate and gets cleaned of
@@ -57,17 +57,20 @@ node -e '
     fs.writeFileSync(confPath, JSON.stringify(conf, null, 2) + "\n");
   }
 '
+# The extension ships inside the app and talks to it, so it carries the same version.
+perl -0pi -e "s/(\"version\": )\"[^\"]*\"/\${1}\"$VERSION\"/" extension/manifest.json
 # Cargo.toml: replace only the [package] version (first `version =` line).
 perl -0pi -e "s/^version = \"[^\"]*\"/version = \"$VERSION\"/m" src-tauri/Cargo.toml
 # Keep Cargo.lock in step so the working tree stays clean after the build.
 (cd src-tauri && cargo update --workspace --offline --quiet 2>/dev/null || true)
 
-# Consistency gate — the three files must agree before anything is built.
+# Consistency gate — the four files must agree before anything is built.
 TAURI_V=$(node -p "require('./src-tauri/tauri.conf.json').version")
 CARGO_V=$(perl -ne 'if (/^version = "([^"]+)"/) { print $1; exit }' src-tauri/Cargo.toml)
-[[ "$VERSION" == "$TAURI_V" && "$VERSION" == "$CARGO_V" ]] \
-  || fail "version drift: package.json=$VERSION tauri.conf.json=$TAURI_V Cargo.toml=$CARGO_V"
-log "version $VERSION (package.json = tauri.conf.json = Cargo.toml)"
+EXT_V=$(node -p "require('./extension/manifest.json').version")
+[[ "$VERSION" == "$TAURI_V" && "$VERSION" == "$CARGO_V" && "$VERSION" == "$EXT_V" ]] \
+  || fail "version drift: package.json=$VERSION tauri.conf.json=$TAURI_V Cargo.toml=$CARGO_V extension=$EXT_V"
+log "version $VERSION (package.json = tauri.conf.json = Cargo.toml = extension)"
 
 # ---- 2. clean stale artifacts so old builds can't be shipped by accident ----------
 if [[ "$NATIVE" == "1" ]]; then
@@ -165,8 +168,8 @@ if [[ "$ARCH" == "universal" ]]; then
   log "all bundled binaries carry arm64 + x86_64"
 fi
 
-codesign -d -r- "$APP" 2>&1 | grep -q "certificate leaf" \
-  || fail "app is not identity-signed — refusing to package"
+codesign -d -r- "$APP" 2>&1 | bash scripts/check-signing-identity.sh - \
+  || fail "refusing to package a build that would lose people their permissions"
 
 mkdir -p dist
 rm -f "$DMG"

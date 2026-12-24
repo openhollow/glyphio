@@ -173,6 +173,9 @@ impl super::KeyboardLayout for Macos {
 }
 
 impl Permissions for Macos {
+    fn code_requirement(&self) -> Option<String> {
+        permissions::code_requirement()
+    }
     fn accessibility_trusted(&self) -> bool {
         permissions::accessibility_trusted()
     }

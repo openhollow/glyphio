@@ -129,6 +129,9 @@ pub struct Settings {
     /// Path of the app bundle when a permission was last seen granted; a different path later
     /// means the grant belongs to another copy.
     pub permission_grant_identity: String,
+    /// The signature requirement the grant was given to (macOS records the same thing). A build
+    /// signed with another certificate has another one, and macOS ignores the grant for it.
+    pub permission_grant_requirement: String,
 
     // ---- first-run setup ----
     /// The setup window has been finished (or dismissed for good). An existing settings file
@@ -228,6 +231,7 @@ impl Default for Settings {
             permission_prompted_accessibility: false,
             permission_prompted_screen_recording: false,
             permission_grant_identity: String::new(),
+            permission_grant_requirement: String::new(),
             onboarding_completed: false,
             onboarding_step: "accessibility".into(),
             onboarding_skipped: Vec::new(),

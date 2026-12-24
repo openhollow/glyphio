@@ -8,7 +8,7 @@
 #   latest-linux.json                           updater entry, only when the signing key is set
 #
 # Run it on the oldest distribution the packages should support: the binaries need at least
-# the glibc they were built against. `.github/workflows/linux-release.yml` uses Ubuntu 22.04.
+# the glibc they were built against. `.github/workflows/packages.yml` uses Ubuntu 22.04.
 #
 # Usage: scripts/release-linux.sh [--bundles deb,appimage]
 #
@@ -53,8 +53,8 @@ if [[ ",$BUNDLES," == *,appimage,* ]]; then
   chmod +x "$OUT.AppImage"
 fi
 
-# The portable copy is the executable, its engines and an empty data folder, which is what makes
-# it portable (docs/LINUX.md). It uses the system's WebKitGTK, like the .deb.
+# The portable copy is the executable, its engines, the browser extension and an empty data
+# folder, which is what makes it portable (docs/LINUX.md). It uses the system's WebKitGTK, like the .deb.
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/Glyphio/Glyphio Data"
@@ -63,6 +63,7 @@ TRIPLE=$(rustc -Vv | sed -n 's/host: //p')
 for engine in glyphio-engine glyphio-engine-wayland; do
   install -m 755 "src-tauri/binaries/$engine-$TRIPLE" "$STAGE/Glyphio/$engine"
 done
+cp -R extension "$STAGE/Glyphio/extension"
 cp LICENSE NOTICES.md "$STAGE/Glyphio/"
 tar -C "$STAGE" -czf "${OUT}_portable.tar.gz" Glyphio
 

@@ -230,6 +230,11 @@ pub trait Permissions: Send + Sync {
     /// Forget this app's grant for `kind` (user scope, no administrator rights) so the next
     /// request shows a fresh prompt and adds a clean entry.
     fn reset(&self, kind: PermissionKind) -> anyhow::Result<()>;
+    /// What the system identifies this app's grants by, besides its path (macOS: the designated
+    /// requirement of its signature). `None` where there is no such thing.
+    fn code_requirement(&self) -> Option<String> {
+        None
+    }
     /// A URL that opens the OS settings page for `kind`, if the OS has one.
     fn settings_url(&self, kind: PermissionKind) -> Option<&'static str>;
 }
