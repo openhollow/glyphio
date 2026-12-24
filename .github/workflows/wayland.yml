@@ -23,7 +23,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -q >/dev/null
           apt-get install -y -q --no-install-recommends kwin-wayland xdg-desktop-portal-kde xdg-desktop-portal qt6-wayland libgl1-mesa-dri libegl-mesa0 libgbm1 dbus-x11 xwayland python3 zenity file ca-certificates kdialog libcap2-bin gdb libglib2.0-bin systemd qml6-module-qt5compat-graphicaleffects qml6-module-org-kde-kquickcontrols /w/*.deb >/w/apt.log 2>&1 || tail -20 /w/apt.log
-          useradd -m u; chmod 777 /w
+          useradd -m u; mkdir -p /tmp/.X11-unix; chmod 1777 /tmp/.X11-unix; chmod 777 /w
           setcap -r /usr/bin/kwin_wayland 2>/dev/null
           su u -s /bin/bash -c "dbus-run-session -- timeout -k 5 150 bash /w/sess.sh"
           P
@@ -34,7 +34,7 @@ jobs:
           for try in "X=1" "KWIN_COMPOSE=O2" "KWIN_COMPOSE=O2 LIBGL_ALWAYS_SOFTWARE=1" "KWIN_COMPOSE=O2ES GALLIUM_DRIVER=llvmpipe"; do
             n=$((n+1)); env -u XDG_CURRENT_DESKTOP -u KDE_FULL_SESSION -u KDE_SESSION_VERSION $try kwin_wayland --virtual --width 1280 --height 800 --xwayland --socket wayland-k$n > /w/kwin$n.log 2>&1 & sleep 12
             echo "== $try: $(ls $XDG_RUNTIME_DIR | tr '\n' ' ')"; tail -4 /w/kwin$n.log
-            S=$(timeout 10 busctl --user introspect org.kde.KWin /org/kde/KWin/ScreenShot2 2>&1 | grep -c Capture); echo "screenshots: $S"
+            S=$(timeout 10 busctl --user introspect org.kde.KWin.ScreenShot2 /org/kde/KWin/ScreenShot2 2>&1 | grep -c Capture); echo "screenshots: $S"
             [ "$S" -gt 0 ] && break
             kill %$n 2>/dev/null; sleep 2
           done
@@ -44,7 +44,7 @@ jobs:
           zenity --info --text "A window on Plasma" &
           /usr/lib/x86_64-linux-gnu/libexec/xdg-desktop-portal-kde > /w/pk.log 2>&1 &
           sleep 3; /usr/libexec/xdg-desktop-portal -v > /w/xdp.log 2>&1 & sleep 4
-          timeout 10 busctl --user introspect org.kde.KWin /org/kde/KWin/ScreenShot2 | head -5
+          timeout 10 busctl --user introspect org.kde.KWin.ScreenShot2 /org/kde/KWin/ScreenShot2 | head -5
           for a in "" Glyphio; do timeout 10 gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot "$a" "['yes']"; done
           mkdir -p ~/.local/share
           glyphio --at-login > /w/g.log 2>&1 & sleep 10
