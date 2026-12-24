@@ -99,7 +99,8 @@ P
 sudo usermod -aG input "$USER"
 # `sg` gives this one process what the person gets at the next start of the computer.
 sg input -c "glyphio --at-login" > "$WORK/second.log" 2>&1 &
-until_ok 30 "with the group, the engine starts" pgrep -f "glyphio-engine-wayland worker" > /dev/null
+engine_up() { pgrep -f "glyphio-engine-wayland worker" > /dev/null; }
+until_ok 30 "with the group, the engine starts" engine_up
 sleep 6
 echo ":gshort" >&3
 until_ok 15 "a typed trigger expands" box_has "hello Glyphio typed this"

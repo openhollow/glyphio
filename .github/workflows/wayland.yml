@@ -7,16 +7,6 @@ permissions:
   contents: read
   actions: read
 jobs:
-  typing:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-      - env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          gh run download 51616979064 -n linux-packages -D dist -R ${{ github.repository }}
-          sudo apt-get update -q | tail -1
-          bash scripts/smoke-wayland.sh dist/*.deb
   plasma:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -34,7 +24,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -q >/dev/null
           apt-get install -y -q --no-install-recommends kwin-wayland kwin-common xdg-desktop-portal-kde xdg-desktop-portal qt6-wayland libgl1-mesa-dri libegl-mesa0 libgbm1 dbus-x11 xwayland python3 zenity file ca-certificates kdialog libcap2-bin gdb libglib2.0-bin systemd qml6-module-qt5compat-graphicaleffects qml6-module-org-kde-kquickcontrols /w/*.deb >/w/apt.log 2>&1 || tail -20 /w/apt.log
-          useradd -m u; mkdir -p /tmp/.X11-unix; chmod 1777 /tmp/.X11-unix; chmod 777 /w
+          useradd -m u; chmod 666 /dev/dri/*; mkdir -p /tmp/.X11-unix; chmod 1777 /tmp/.X11-unix; chmod 777 /w
           setcap -r /usr/bin/kwin_wayland 2>/dev/null
           su u -s /bin/bash -c "dbus-run-session -- timeout -k 5 150 bash /w/sess.sh"
           P
@@ -52,16 +42,17 @@ jobs:
           [ "$S" -gt 0 ] || { timeout 40 gdb -batch -ex run -ex bt --args env -u XDG_CURRENT_DESKTOP -u KDE_FULL_SESSION KWIN_COMPOSE=O2 kwin_wayland --virtual --socket wayland-g 2>&1 | grep '^#' | head -20; exit; }
           sleep 2; export WAYLAND_DISPLAY=wayland-k$n QT_QPA_PLATFORM=wayland DISPLAY=:0
           ls /tmp/.X11-unix $XDG_RUNTIME_DIR; id; ls -la /dev/dri
+          dbus-update-activation-environment --all
           zenity --info --text "A window on Plasma" &
           /usr/lib/x86_64-linux-gnu/libexec/xdg-desktop-portal-kde > /w/pk.log 2>&1 &
-          sleep 3; /usr/libexec/xdg-desktop-portal -v > /w/xdp.log 2>&1 & sleep 4
+          sleep 5; /usr/libexec/xdg-desktop-portal -v -r > /w/xdp.log 2>&1 & sleep 6
           timeout 10 busctl --user introspect org.kde.KWin.ScreenShot2 /org/kde/KWin/ScreenShot2 | head -5
           for a in "" Glyphio; do timeout 10 gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot "$a" "['yes']"; done
           mkdir -p ~/.local/share
           glyphio --at-login > /w/g.log 2>&1 & sleep 10
           timeout 25 glyphio --capture visible --silent; echo "capture said $?"; sleep 6
           find ~ -name '*.png' | xargs -r file
-          i=0; find ~ -name '*.png' | while read f; do i=$((i+1)); cp "$f" /w/p$i.png; done
+          ls ~/.local/share/Glyphio ~/.local/share/Glyphio/history; python3 -c "import sqlite3,os;print(sqlite3.connect(os.path.expanduser('~/.local/share/Glyphio/history/history.db')).execute('SELECT full_path,image_width_px,image_height_px FROM captures').fetchall())"; i=0; find ~ -name '*.png' | while read f; do i=$((i+1)); cp "$f" /w/p$i.png; done
           grep -i 'capture\|portal' ~/.local/state/Glyphio/glyphio.log
           timeout 9 qdbus6 org.kde.KWin /KWin supportInformation 2>&1 | grep -i -A8 'compositing\|opengl' | head -30
           timeout 9 gdbus call --session --dest org.kde.KWin --object-path /KWin --method org.kde.KWin.supportInformation | sed 's/\\n/\n/g' | grep -i -A8 'compositing\|opengl' | head -30
