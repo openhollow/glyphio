@@ -81,6 +81,7 @@
 .ax-text { flex: 1; min-width: 0; }
 .ax-text strong { display: block; margin-bottom: 2px; font-size: 13px; }
 .ax-text p { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
+.ax-text pre { margin: 6px 0; padding: 8px 10px; background: var(--bg); border: 1px solid var(--border); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .ax-actions { display: flex; flex-direction: column; gap: 6px; flex: 0 0 auto; }
 .ax-actions button { white-space: nowrap; padding: 6px 12px; font-size: 12px; }
 

@@ -262,6 +262,13 @@ pub trait AppShell: Send + Sync {
     fn follow_user_across_spaces(&self, win: &tauri::WebviewWindow);
 }
 
+/// Why the engine can't run, and the commands that fix it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct EngineBlocked {
+    pub reason: String,
+    pub commands: Vec<String>,
+}
+
 pub trait ProcessControl: Send + Sync {
     /// Executable path of a live process, or `None` if the pid is not running.
     fn exe_path(&self, pid: u32) -> Option<PathBuf>;
@@ -272,6 +279,11 @@ pub trait ProcessControl: Send + Sync {
     /// The engine sidecar this session needs, as named in the bundle.
     fn engine_sidecar(&self) -> &'static str {
         "glyphio-engine"
+    }
+    /// What keeps the engine from working here, when only the person can change it. Starting the
+    /// engine anyway would crash it.
+    fn engine_blocked(&self) -> Option<EngineBlocked> {
+        None
     }
     /// Tie a process just started to this one, so it cannot outlive it. Unix cleans up from the
     /// recorded pid at the next launch instead.

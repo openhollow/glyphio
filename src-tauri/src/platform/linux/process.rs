@@ -2,6 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::platform::EngineBlocked;
+
+/// Installed by the Debian package, so its users only have to join the group.
+const UINPUT_RULE: &str = "/usr/lib/udev/rules.d/70-glyphio-uinput.rules";
+
 pub struct Os;
 
 impl crate::platform::ProcessControl for Os {
@@ -39,12 +44,60 @@ impl crate::platform::ProcessControl for Os {
         }
     }
 
+    fn engine_blocked(&self) -> Option<EngineBlocked> {
+        if super::session() != super::Session::Wayland {
+            return None;
+        }
+        let writes = std::fs::OpenOptions::new().write(true).open("/dev/uinput").is_ok();
+        let pastes = on_path("wl-copy") && on_path("wl-paste");
+        blocked(reads_keyboards(Path::new("/dev/input")), writes, pastes)
+    }
+
     fn bundled_engine_exe(&self) -> Option<PathBuf> {
         // The bundler puts sidecars beside the main executable (`/usr/bin`, or `usr/bin` in the
         // AppImage), named without the target triple.
         let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
         Some(exe.parent()?.join(self.engine_sidecar()))
     }
+}
+
+/// Whether an input device can be read, which takes the `input` group. True where there is no
+/// device at all: a keyboard may still be plugged in.
+fn reads_keyboards(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return true;
+    };
+    let mut events = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
+        .peekable();
+    events.peek().is_none() || events.any(|e| std::fs::File::open(e.path()).is_ok())
+}
+
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join(program).is_file()))
+}
+
+/// What is missing for the engine on Wayland, where it reads the keyboards and types through a
+/// virtual one, and hands longer text over with `wl-clipboard`.
+fn blocked(reads: bool, writes: bool, pastes: bool) -> Option<EngineBlocked> {
+    let mut commands = Vec::new();
+    if !reads || !writes {
+        commands.push("sudo usermod -aG input $USER".to_string());
+    }
+    if !writes && !Path::new(UINPUT_RULE).exists() {
+        commands.push(
+            r#"echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/70-glyphio-uinput.rules"#
+                .to_string(),
+        );
+    }
+    let reason = match (reads && writes, pastes) {
+        (true, true) => return None,
+        (true, false) => "On Wayland, expanding snippets needs the wl-clipboard package. Install it, then restart the engine.",
+        (false, true) => "On Wayland, expanding snippets needs access to your keyboard. Run this in a terminal, then restart the computer:",
+        (false, false) => "On Wayland, expanding snippets needs the wl-clipboard package and access to your keyboard. Install the package, run this in a terminal, then restart the computer:",
+    };
+    Some(EngineBlocked { reason: reason.into(), commands })
 }
 
 /// Direct children of `pid`, from every thread's `children` list.
@@ -91,6 +144,26 @@ mod tests {
     use super::*;
     use crate::platform::ProcessControl;
     use std::os::fd::AsRawFd;
+
+    #[test]
+    fn the_engine_is_blocked_only_by_what_is_missing() {
+        assert_eq!(blocked(true, true, true), None);
+        let no_package = blocked(true, true, false).unwrap();
+        assert!(no_package.reason.contains("wl-clipboard") && no_package.commands.is_empty());
+        let no_group = blocked(false, true, true).unwrap();
+        assert_eq!(no_group.commands, ["sudo usermod -aG input $USER"]);
+        assert!(blocked(true, false, true).unwrap().reason.contains("restart the computer"));
+    }
+
+    #[test]
+    fn a_computer_with_no_input_devices_is_not_blocked() {
+        let dir = std::env::temp_dir().join(format!("glyphio-input-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(reads_keyboards(&dir) && reads_keyboards(&dir.join("missing")));
+        std::fs::write(dir.join("event0"), "").unwrap();
+        assert!(reads_keyboards(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn exe_path_of_this_process_is_this_executable() {

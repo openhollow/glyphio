@@ -66,9 +66,20 @@ From the same page, for 64-bit Intel and AMD:
 - **Portable**: unpack `Glyphio_*_portable.tar.gz` anywhere; its data stays in the folder.
 
 Everything works on X11. Wayland does not let apps see or drive other windows, so capture goes
-through your desktop's own picker, and scrolling capture and pasting for you are off. Expanding
-snippets there needs your user in the `input` group: `sudo usermod -aG input $USER`, then log
-out and in. Install `tesseract-ocr` to select text in images. See [Linux support](LINUX.md).
+through your desktop's own picker, and scrolling capture and pasting for you are off. Install
+`tesseract-ocr` to select text in images. See [Linux support](LINUX.md).
+
+Expanding snippets on Wayland needs the `wl-clipboard` package and access to your keyboard, which
+the system gives to the `input` group. Any app you run can then read what you type, so decide
+whether you want that:
+
+```bash
+sudo usermod -aG input $USER
+# only for the AppImage and the portable copy; the .deb installs this rule
+echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/70-glyphio-uinput.rules
+```
+
+Then restart the computer. Until this is done, Glyphio's settings say what is missing.
 
 ### Commands
 

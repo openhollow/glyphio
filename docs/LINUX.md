@@ -22,11 +22,11 @@ portals offer, and the rest is switched off with an explanation instead of faili
 | Clipboard history | Text and images through the clipboard plugin. XFixes owner-change events stand in for macOS's change counter | Owner changes are seen through XWayland, which most compositors keep in sync with the Wayland clipboard. A native `wl-data-control` watcher is a later option |
 | Concealed clipboard (password managers) | `x-kde-passwordManagerHint` target | Same |
 | Global hotkeys | `tauri-plugin-global-shortcut` | `org.freedesktop.portal.GlobalShortcuts` (Plasma 6, GNOME 48+), else a [command](INSTALL.md#commands) the user binds in their desktop's settings |
-| Text expansion (engine) | espanso's X11 backend | espanso's Wayland backend over evdev/uinput, which needs the user in the `input` group |
+| Text expansion (engine) | espanso's X11 backend | espanso's Wayland backend: it reads the keyboards and types through `/dev/uinput`, which needs the `input` group and a [udev rule](../packaging/linux/70-glyphio-uinput.rules), plus `wl-clipboard`. [Setup](INSTALL.md#linux) |
 | Page identity (URL, title) | Window-title parsing only. AT-SPI is a later option | Not available |
 | Text recognition | `tesseract` if installed, otherwise the action says how to install it | Same |
 | Launch at login | XDG autostart entry (done) | Same (done) |
-| Permissions | None to ask for | The portal asks per capture. The engine needs `input` group membership, explained in setup |
+| Permissions | None to ask for | The portal asks per capture. The engine is not started until its keyboard access is there, and Settings says what to run |
 
 ## Wayland desktops
 

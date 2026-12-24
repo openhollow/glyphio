@@ -849,6 +849,12 @@ pub fn engine_exhausted(state: State<AppState>) -> bool {
     state.supervisor.exhausted()
 }
 
+/// Why the engine can't run on this system, when the person can fix it.
+#[tauri::command]
+pub fn engine_blocked() -> Option<crate::platform::EngineBlocked> {
+    crate::platform::current().process.engine_blocked()
+}
+
 /// Open System Settings at Privacy & Security › Accessibility.
 #[tauri::command]
 pub fn open_accessibility_settings(app: AppHandle) -> CmdResult<()> {

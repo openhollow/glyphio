@@ -1,0 +1,3 @@
+# On Wayland, Glyphio types expansions through /dev/uinput. The `input` group can already read
+# every keyboard; this lets it type too.
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"
