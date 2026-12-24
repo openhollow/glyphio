@@ -162,10 +162,21 @@ pub fn connect(path: &Path) -> anyhow::Result<Ends> {
         let stream = std::os::unix::net::UnixStream::connect(path)?;
         Ok((Box::new(stream.try_clone()?), Box::new(stream)))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = path;
-        Err(super::unsupported::unsupported("Connecting a browser"))
+        const ERROR_PIPE_BUSY: i32 = 231;
+        let name = address(path);
+        for _ in 0..50 {
+            match std::fs::OpenOptions::new().read(true).write(true).open(&name) {
+                // Between one client connecting and the next instance opening.
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) => return Err(e.into()),
+                Ok(pipe) => return Ok((Box::new(pipe.try_clone()?), Box::new(pipe))),
+            }
+        }
+        anyhow::bail!("Glyphio is busy")
     }
 }
 
@@ -175,9 +186,9 @@ pub fn parent_pid() -> Option<u32> {
     {
         Some(std::os::unix::process::parent_id())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        None
+        super::windows::browser_above()
     }
 }
 

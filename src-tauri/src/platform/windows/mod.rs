@@ -37,6 +37,7 @@ mod screen;
 mod user;
 mod window_list;
 
+pub use process::browser_above;
 pub use user::sid as user_sid;
 
 pub fn platform() -> Platform {
@@ -122,6 +123,9 @@ impl WindowQuery for Windows {
     fn display_scale(&self, x: f64, y: f64) -> Option<f64> {
         screen::display_containing(x, y).map(|d| d.scale)
     }
+    fn window_under_cursor(&self) -> Option<FrontWindow> {
+        window_list::window_under_cursor()
+    }
     fn foreground_app_name(&self) -> String {
         window_list::front_app().map(|(_, name)| name).unwrap_or_default()
     }
@@ -131,13 +135,14 @@ impl WindowQuery for Windows {
 }
 
 impl PageInspector for Windows {
-    fn page_geometry(&self, pid: i32, budget: Duration) -> Option<PageGeometry> {
-        inspect::page_geometry(pid, budget)
+    fn page_geometry(&self, pid: i32, window: Option<Rect>, budget: Duration) -> Option<PageGeometry> {
+        inspect::page_geometry(pid, window, budget)
     }
     fn browser_meta(&self, pid: i32, app_name: &str) -> BrowserMeta {
         inspect::browser_meta(pid, app_name)
     }
-    fn scroll_progress(&self, point: (f64, f64)) -> Option<Progress> {
+    /// The viewport is not needed: UI Automation reports a page's own frame, not the browser's.
+    fn scroll_progress(&self, point: (f64, f64), _: Option<Rect>) -> Option<Progress> {
         inspect::scroll_progress(point)
     }
     /// Browsers switch their tree off by themselves once nobody asks.

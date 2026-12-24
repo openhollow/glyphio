@@ -47,6 +47,10 @@ fn manifest(family: BrowserFamily, exe: &Path) -> serde_json::Value {
     m
 }
 
+fn program() -> Result<std::path::PathBuf, String> {
+    crate::platform::current().install.program().ok_or_else(|| "This copy of Glyphio can't be started from where it is.".into())
+}
+
 fn installed(all: Vec<BrowserFolder>) -> Vec<BrowserFolder> {
     all.into_iter().filter(|b| b.profile.is_dir()).collect()
 }
@@ -60,6 +64,8 @@ fn target(b: &BrowserFolder) -> Option<std::path::PathBuf> {
 fn write(b: &BrowserFolder, exe: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(&b.manifests)?;
     std::fs::write(file(b), serde_json::to_vec_pretty(&manifest(b.family, exe))?)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| crate::platform::current().install.announce(b, Some(&file(b))))
         .with_context(|| format!("could not connect {}", b.name))
 }
 
@@ -74,10 +80,12 @@ fn status_of(all: Vec<BrowserFolder>, exe: &Path) -> Vec<BrowserStatus> {
 /// an installed copy does this: a development build must not take the connection over.
 pub fn follow_app(app: &AppHandle) {
     let place = crate::install::current(app).location;
-    if !matches!(place, Location::Applications | Location::UserApplications) {
+    let installed = matches!(place, Location::Applications | Location::UserApplications)
+        || (place == Location::Elsewhere && crate::platform::current().install.self_updates());
+    if !installed {
         return;
     }
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(exe) = crate::platform::current().install.program() else { return };
     for b in crate::platform::current().install.browser_folders() {
         if target(&b).is_some_and(|t| t != exe) {
             if let Err(e) = write(&b, &exe) {
@@ -89,7 +97,7 @@ pub fn follow_app(app: &AppHandle) {
 
 #[tauri::command]
 pub fn extension_status(app: AppHandle) -> Result<ExtensionStatus, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = program()?;
     Ok(ExtensionStatus {
         browsers: status_of(crate::platform::current().install.browser_folders(), &exe),
         live: app.state::<AppState>().extension.live(),
@@ -101,7 +109,7 @@ pub fn extension_connect(app: AppHandle) -> Result<ExtensionStatus, String> {
     if crate::install::offers_move(crate::install::current(&app).location) {
         return Err("Move Glyphio to the Applications folder first, so browsers can find it.".into());
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = program()?;
     let browsers = installed(crate::platform::current().install.browser_folders());
     if browsers.is_empty() {
         return Err("No supported browser was found on this computer.".into());
@@ -114,7 +122,9 @@ pub fn extension_connect(app: AppHandle) -> Result<ExtensionStatus, String> {
 
 #[tauri::command]
 pub fn extension_disconnect(app: AppHandle) -> Result<ExtensionStatus, String> {
-    for b in crate::platform::current().install.browser_folders() {
+    let install = &crate::platform::current().install;
+    for b in install.browser_folders() {
+        install.announce(&b, None).map_err(|e| format!("{}: {e:#}", b.name))?;
         match std::fs::remove_file(file(&b)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", b.name)),
             _ => {}
@@ -127,10 +137,14 @@ pub fn extension_disconnect(app: AppHandle) -> Result<ExtensionStatus, String> {
 #[tauri::command]
 pub fn extension_reveal(app: AppHandle) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let dir = app.path().resource_dir().map_err(|e| e.to_string())?.join("extension");
-    if !dir.join("manifest.json").is_file() {
-        return Err("This copy of Glyphio was built without the extension.".into());
-    }
+    // Beside the executable in a portable folder, which has no resource folder of its own.
+    let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf()));
+    let dir = [app.path().resource_dir().ok(), beside]
+        .into_iter()
+        .flatten()
+        .map(|d| d.join("extension"))
+        .find(|d| d.join("manifest.json").is_file())
+        .ok_or("This copy of Glyphio was built without the extension.")?;
     app.opener().reveal_item_in_dir(dir).map_err(|e| e.to_string())
 }
 

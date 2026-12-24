@@ -12,7 +12,7 @@ use windows::Win32::UI::Accessibility::*;
 
 use super::{screen, window_list};
 use crate::platform::titles::{is_web_address, split_window_title};
-use crate::platform::{BrowserMeta, PageGeometry, Progress};
+use crate::platform::{BrowserMeta, PageGeometry, Progress, Rect};
 
 /// How long one question to another app may take, so a hung one cannot hang a capture.
 const PATIENCE_MS: u32 = 1500;
@@ -45,9 +45,7 @@ fn automation() -> Option<IUIAutomation> {
     }
 }
 
-type Frame = (f64, f64, f64, f64);
-
-fn bounds(el: &IUIAutomationElement) -> Option<Frame> {
+fn bounds(el: &IUIAutomationElement) -> Option<Rect> {
     // SAFETY: a call on a live COM object.
     let a = screen::area(&unsafe { el.CurrentBoundingRectangle() }.ok()?);
     let ((x, y), (w, h)) = screen::bounds(&a);
@@ -75,7 +73,7 @@ fn web_document(uia: &IUIAutomation, window: HWND) -> Option<(IUIAutomationEleme
     }
 }
 
-fn overlap(a: Frame, b: Frame) -> Option<Frame> {
+fn overlap(a: Rect, b: Rect) -> Option<Rect> {
     let (left, top) = (a.0.max(b.0), a.1.max(b.1));
     let (right, bottom) = ((a.0 + a.2).min(b.0 + b.2), (a.1 + a.3).min(b.1 + b.3));
     (right > left && bottom > top).then_some((left, top, right - left, bottom - top))
@@ -87,9 +85,9 @@ fn may_have_a_page(window: HWND) -> bool {
     class.starts_with("Chrome_WidgetWin") || class == "MozillaWindowClass"
 }
 
-pub fn page_geometry(pid: i32, budget: Duration) -> Option<PageGeometry> {
+pub fn page_geometry(pid: i32, window: Option<Rect>, budget: Duration) -> Option<PageGeometry> {
     let _aware = screen::aware();
-    let hwnd = window_list::window_of(pid)?;
+    let hwnd = window_list::window_of(pid, window)?;
     let ((x, y), (w, h)) = screen::bounds(&window_list::frame(hwnd)?);
     let window = (x, y, w, h);
     let none = PageGeometry { window, web_visible: None, tree_still_building: false };
@@ -113,7 +111,7 @@ pub fn page_geometry(pid: i32, budget: Duration) -> Option<PageGeometry> {
 
 pub fn browser_meta(pid: i32, app_name: &str) -> BrowserMeta {
     let mut meta = BrowserMeta::default();
-    let Some(hwnd) = window_list::window_of(pid).filter(|h| may_have_a_page(*h)) else { return meta };
+    let Some(hwnd) = window_list::window_of(pid, None).filter(|h| may_have_a_page(*h)) else { return meta };
     let Some((doc, address)) = automation().and_then(|uia| web_document(&uia, hwnd)) else { return meta };
     // An Electron app is a page to UI Automation but not to anyone using it.
     if !is_web_address(&address) {

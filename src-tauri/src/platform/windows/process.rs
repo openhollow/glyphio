@@ -110,17 +110,28 @@ fn terminate(pid: u32) {
     }
 }
 
-/// Direct children of `pid`. A parent's pid may have been reused since, so only processes
-/// that started after it count.
-fn children(pid: u32) -> Vec<u32> {
-    let Some(parent_started) = started(pid) else {
-        return Vec::new();
-    };
+/// The process that started this one, past the `cmd.exe` Chromium starts native apps through.
+pub fn browser_above() -> Option<u32> {
+    let parents = parents();
+    let mut pid = *parents.get(&std::process::id())?;
+    for _ in 0..3 {
+        use crate::platform::ProcessControl;
+        let shell = Os.exe_path(pid)?.file_name().is_some_and(|n| n.eq_ignore_ascii_case("cmd.exe"));
+        if !shell {
+            return Some(pid);
+        }
+        pid = *parents.get(&pid)?;
+    }
+    None
+}
+
+/// Every process and the one that started it.
+fn parents() -> HashMap<u32, u32> {
     let mut parents: HashMap<u32, u32> = HashMap::new();
     // SAFETY: the snapshot is closed on drop; `entry` says its own size.
     unsafe {
         let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return Vec::new();
+            return parents;
         };
         let snapshot = Owned::new(snapshot);
         let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
@@ -131,6 +142,15 @@ fn children(pid: u32) -> Vec<u32> {
         }
     }
     parents
+}
+
+/// Direct children of `pid`. A parent's pid may have been reused since, so only processes
+/// that started after it count.
+fn children(pid: u32) -> Vec<u32> {
+    let Some(parent_started) = started(pid) else {
+        return Vec::new();
+    };
+    parents()
         .into_iter()
         .filter(|(child, parent)| *parent == pid && *child != pid)
         .map(|(child, _)| child)

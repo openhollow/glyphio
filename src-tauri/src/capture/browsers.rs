@@ -20,6 +20,8 @@ const BROWSERS: &[&str] = &[
     "Arc",
     "Opera",
     "Opera GX",
+    "Opera Internet Browser", // on Windows
+    "Opera GX Internet Browser",
     "Firefox",
     "Firefox Developer Edition",
     "Firefox Nightly",

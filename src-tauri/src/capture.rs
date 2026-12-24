@@ -447,6 +447,7 @@ fn page_target(mode: CaptureMode, with_browser_details: bool) -> anyhow::Result<
                 }
             })?;
         let (img, dpr) = platform::current().capturer.rect_image(x, y, w, h)?;
+        let dpr = platform::current().windows.display_scale(x + w / 2.0, y + h / 2.0).unwrap_or(dpr);
         let (width, height) = img.dimensions();
         return Ok(PageTarget::Done(Shot {
             rgba: img.into_raw(),

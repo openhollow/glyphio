@@ -68,7 +68,28 @@ fn read_text(key: &str, name: &str) -> Option<String> {
     Some(narrow(&units))
 }
 
-fn delete(key: &str, name: &str) -> Result<(), String> {
+/// Set a text value under HKCU, making its key when needed. An empty name is the key's default.
+pub fn set_text(key: &str, name: &str, text: &str) -> Result<(), String> {
+    let (key, name, value) = (wide(key), wide(name), wide(text));
+    // SAFETY: NUL-terminated strings, and the value's size in bytes with its terminator.
+    let done = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            REG_SZ.0,
+            Some(value.as_ptr().cast()),
+            (value.len() * 2) as u32,
+        )
+    };
+    if done == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(done.to_hresult().message())
+    }
+}
+
+pub fn delete(key: &str, name: &str) -> Result<(), String> {
     let (key, name) = (wide(key), wide(name));
     // SAFETY: NUL-terminated strings that outlive the call.
     let done = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr())) };
@@ -98,23 +119,7 @@ impl LoginItem for RunValue {
 
     fn register(&mut self) -> Result<(), String> {
         let text = self.wanted().ok_or("this copy of Glyphio can't be started from where it is")?;
-        let (key, name, value) = (wide(RUN), wide(&self.name), wide(&text));
-        // SAFETY: NUL-terminated strings, and the value's size in bytes with its terminator.
-        let done = unsafe {
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                PCWSTR(key.as_ptr()),
-                PCWSTR(name.as_ptr()),
-                REG_SZ.0,
-                Some(value.as_ptr().cast()),
-                (value.len() * 2) as u32,
-            )
-        };
-        if done == ERROR_SUCCESS {
-            Ok(())
-        } else {
-            Err(done.to_hresult().message())
-        }
+        set_text(RUN, &self.name, &text)
     }
 
     fn unregister(&mut self) -> Result<(), String> {

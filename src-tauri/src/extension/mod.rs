@@ -39,7 +39,7 @@ use wire::{FromBrowser, Introduction, ToBrowser};
 /// Fixed by the public key in `extension/manifest.json`.
 pub const CHROMIUM_ID: &str = "ppfiiipbbahgdgnemnoplkckigblgcap";
 pub const FIREFOX_ID: &str = "extension@glyphio.app";
-const NATIVE_NAME: &str = "io.glyphio.app";
+pub(crate) const NATIVE_NAME: &str = "io.glyphio.app";
 
 /// Captures the app asked for are named apart from the extension's own, so one that arrives
 /// after the app gave up on it is dropped rather than taken for a new capture.
@@ -179,7 +179,7 @@ pub fn start(app: &AppHandle) {
 }
 
 async fn serve(app: AppHandle) -> anyhow::Result<()> {
-    let listener = LocalListener::bind(&app.state::<AppState>().paths.extension_socket())?;
+    let mut listener = LocalListener::bind(&app.state::<AppState>().paths.extension_socket())?;
     loop {
         let stream = listener.accept().await?;
         let app = app.clone();

@@ -304,9 +304,20 @@ pub trait Installation: Send + Sync {
     }
     /// Launch a new instance of the app at `bundle`.
     fn open_bundle(&self, bundle: &Path) -> anyhow::Result<()>;
-    /// Start the app at `bundle` the way a login launch does: no window, focus left alone.
+    /// Start the app at `bundle` (elsewhere than macOS, its [`Installation::program`]) the way a
+    /// login launch does: no window, focus left alone.
     fn start_in_background(&self, _bundle: &Path) -> anyhow::Result<()> {
         anyhow::bail!("Starting Glyphio from a browser is not supported on this system yet")
+    }
+    /// What to start to get this copy of the app again. Differs from the running executable
+    /// where that lives in a temporary mount.
+    fn program(&self) -> Option<PathBuf> {
+        std::env::current_exe().ok()
+    }
+    /// Tell `browser` where its manifest is (`None`: that it has none any more), where a file in
+    /// the right folder is not enough.
+    fn announce(&self, _browser: &BrowserFolder, _manifest: Option<&Path>) -> anyhow::Result<()> {
+        Ok(())
     }
     /// Every browser that can be told about a native-messaging app, whether or not it is
     /// installed (`BrowserFolder::profile` exists when it is).

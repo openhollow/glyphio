@@ -2,13 +2,15 @@
 //! is no bundle to move, and the move is refused.
 
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 use windows::core::PCWSTR;
 use windows::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
 use windows::Win32::System::SystemServices::FILE_READ_ONLY_VOLUME;
 
-use super::wide;
+use super::{autostart, wide};
 use crate::platform::unsupported::unsupported;
+use crate::platform::{BrowserFamily, BrowserFolder};
 
 pub struct Os;
 
@@ -55,12 +57,83 @@ impl crate::platform::Installation for Os {
     fn open_bundle(&self, _: &Path) -> anyhow::Result<()> {
         Err(unsupported("Opening another copy of the app"))
     }
+
+    fn start_in_background(&self, program: &Path) -> anyhow::Result<()> {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x8;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        let start = |flags| {
+            Command::new(program)
+                .arg(autostart::AT_LOGIN_ARGUMENT)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(flags)
+                .spawn()
+        };
+        // Browsers may end everything in their job with the connection, so leave it if allowed.
+        start(DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| start(DETACHED_PROCESS))?;
+        Ok(())
+    }
+
+    fn browser_folders(&self) -> Vec<BrowserFolder> {
+        match (dirs::data_local_dir(), dirs::data_dir()) {
+            (Some(local), Some(roaming)) => folders_in(&local, &roaming),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Browsers on Windows find manifests through the registry, wherever the file is.
+    fn announce(&self, browser: &BrowserFolder, manifest: Option<&Path>) -> anyhow::Result<()> {
+        let Some(vendor) = REGISTRY.iter().find(|(name, _)| *name == browser.name).map(|(_, key)| *key) else {
+            return Ok(());
+        };
+        let key = format!(r"Software\{vendor}\NativeMessagingHosts\{}", crate::extension::NATIVE_NAME);
+        match manifest {
+            Some(path) => autostart::set_text(&key, "", &path.to_string_lossy()),
+            None => autostart::delete(&key, ""),
+        }
+        .map_err(anyhow::Error::msg)
+    }
+}
+
+/// Where each browser looks. The rest of the Chromium family reads Chrome's key.
+const REGISTRY: [(&str, &str); 7] = [
+    ("Google Chrome", r"Google\Chrome"),
+    ("Chromium", "Chromium"),
+    ("Microsoft Edge", r"Microsoft\Edge"),
+    ("Brave", r"BraveSoftware\Brave-Browser"),
+    ("Vivaldi", "Vivaldi"),
+    ("Opera", r"Google\Chrome"),
+    ("Firefox", "Mozilla"),
+];
+
+fn folders_in(local: &Path, roaming: &Path) -> Vec<BrowserFolder> {
+    // The files themselves are ours to place, one folder per browser.
+    let ours = local.join("Glyphio").join("browsers");
+    let browser = |name: &'static str, family, profile| BrowserFolder { name, family, profile, manifests: ours.join(name) };
+    vec![
+        browser("Google Chrome", BrowserFamily::Chromium, local.join(r"Google\Chrome\User Data")),
+        browser("Chromium", BrowserFamily::Chromium, local.join(r"Chromium\User Data")),
+        browser("Microsoft Edge", BrowserFamily::Chromium, local.join(r"Microsoft\Edge\User Data")),
+        browser("Brave", BrowserFamily::Chromium, local.join(r"BraveSoftware\Brave-Browser\User Data")),
+        browser("Vivaldi", BrowserFamily::Chromium, local.join(r"Vivaldi\User Data")),
+        browser("Opera", BrowserFamily::Chromium, roaming.join(r"Opera Software\Opera Stable")),
+        browser("Firefox", BrowserFamily::Firefox, roaming.join(r"Mozilla\Firefox")),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::platform::Installation;
+
+    #[test]
+    fn every_browser_has_a_place_in_the_registry() {
+        for b in folders_in(Path::new("L"), Path::new("R")) {
+            assert!(REGISTRY.iter().any(|(name, _)| *name == b.name), "{}", b.name);
+        }
+    }
 
     #[test]
     fn a_temp_dir_is_writable_and_not_read_only() {

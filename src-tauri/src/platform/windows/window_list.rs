@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{narrow, screen, wide};
 use crate::platform::selection::Area;
-use crate::platform::{DisplayBounds, FrontWindow, ProcessControl};
+use crate::platform::{DisplayBounds, FrontWindow, ProcessControl, Rect};
 
 fn title(hwnd: HWND) -> String {
     let mut buf = [0u16; 1024];
@@ -112,14 +112,29 @@ fn front() -> Option<HWND> {
 pub fn front_window() -> anyhow::Result<FrontWindow> {
     let hwnd = front().ok_or_else(|| anyhow!("no capturable window found"))?;
     let area = frame(hwnd).ok_or_else(|| anyhow!("the front window has no size"))?;
-    let ((x, y), (w, h)) = screen::bounds(&area);
-    let pid = pid(hwnd);
-    Ok(FrontWindow { x, y, w, h, title: title(hwnd), pid: pid as i32, app_name: app_name(pid) })
+    Ok(described(hwnd, &area))
 }
 
-/// The front window of process `pid`.
-pub fn window_of(pid_wanted: i32) -> Option<HWND> {
+fn described(hwnd: HWND, area: &Area) -> FrontWindow {
+    let ((x, y), (w, h)) = screen::bounds(area);
+    let pid = pid(hwnd);
+    FrontWindow { x, y, w, h, title: title(hwnd), pid: pid as i32, app_name: app_name(pid) }
+}
+
+pub fn window_under_cursor() -> Option<FrontWindow> {
+    let at = screen::cursor()?;
+    top_level().into_iter().filter(|h| pickable(*h)).find_map(|h| {
+        let area = frame(h).filter(|a| a.contains(at))?;
+        Some(described(h, &area))
+    })
+}
+
+/// The window of process `pid` framed at `at`, or else its front one.
+pub fn window_of(pid_wanted: i32, at: Option<Rect>) -> Option<HWND> {
     let ours = |h: &HWND| pid(*h) == pid_wanted as u32;
+    if let Some(at) = at.map(screen::area_of) {
+        return top_level().into_iter().find(|h| ours(h) && pickable(*h) && frame(*h) == Some(at));
+    }
     front().filter(ours).or_else(|| {
         top_level().into_iter().find(|h| ours(h) && pickable(*h) && !title(*h).is_empty())
     })

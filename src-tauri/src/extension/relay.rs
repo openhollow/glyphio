@@ -77,9 +77,9 @@ fn reach(socket: &Path, start: bool) -> anyhow::Result<Option<Ends>> {
     if !start {
         return Ok(None);
     }
-    let exe = std::env::current_exe()?;
-    let bundle = crate::install::bundle_of(&exe).ok_or_else(|| anyhow::anyhow!("not running from an app"))?;
-    crate::platform::current().install.start_in_background(&bundle)?;
+    let install = &crate::platform::current().install;
+    let program = install.program().ok_or_else(|| anyhow::anyhow!("this copy of Glyphio can't be started again"))?;
+    install.start_in_background(&crate::install::bundle_of(&program).unwrap_or(program))?;
     let deadline = Instant::now() + START;
     loop {
         match local_socket::connect(socket) {

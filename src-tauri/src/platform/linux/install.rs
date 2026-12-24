@@ -3,9 +3,10 @@
 
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::platform::unsupported::unsupported;
+use crate::platform::{BrowserFamily, BrowserFolder};
 
 pub struct Os;
 
@@ -46,6 +47,64 @@ impl crate::platform::Installation for Os {
     fn open_bundle(&self, _: &Path) -> anyhow::Result<()> {
         Err(unsupported("Opening another copy of the app"))
     }
+
+    /// The AppImage itself, not the mount it runs from.
+    fn program(&self) -> Option<PathBuf> {
+        super::appimage().or_else(|| std::env::current_exe().ok())
+    }
+
+    fn start_in_background(&self, program: &Path) -> anyhow::Result<()> {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        // In a group of its own and off the browser's pipes, or it would end with the browser.
+        Command::new(program)
+            .arg(super::autostart::AT_LOGIN_ARGUMENT)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()?;
+        Ok(())
+    }
+
+    fn browser_folders(&self) -> Vec<BrowserFolder> {
+        match (dirs::config_dir(), dirs::home_dir()) {
+            (Some(config), Some(home)) => folders_in(&config, &home),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Each browser's documented per-user folder. Browsers installed as a Snap or Flatpak are not
+/// here: their sandbox does not let them start another program.
+fn folders_in(config: &Path, home: &Path) -> Vec<BrowserFolder> {
+    const CHROMIUM: [(&str, &str); 9] = [
+        ("Google Chrome", "google-chrome"),
+        ("Google Chrome Beta", "google-chrome-beta"),
+        ("Google Chrome Dev", "google-chrome-unstable"),
+        ("Chromium", "chromium"),
+        ("Microsoft Edge", "microsoft-edge"),
+        ("Brave", "BraveSoftware/Brave-Browser"),
+        ("Vivaldi", "vivaldi"),
+        ("Opera", "opera"),
+        ("Opera GX", "opera-gx"),
+    ];
+    let mut out: Vec<BrowserFolder> = CHROMIUM
+        .iter()
+        .map(|&(name, folder)| BrowserFolder {
+            name,
+            family: BrowserFamily::Chromium,
+            profile: config.join(folder),
+            manifests: config.join(folder).join("NativeMessagingHosts"),
+        })
+        .collect();
+    out.push(BrowserFolder {
+        name: "Firefox",
+        family: BrowserFamily::Firefox,
+        profile: home.join(".mozilla/firefox"),
+        manifests: home.join(".mozilla/native-messaging-hosts"),
+    });
+    out
 }
 
 #[cfg(test)]
