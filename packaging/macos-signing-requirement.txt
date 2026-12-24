@@ -1,0 +1,3 @@
+# The designated requirement of the released Glyphio.app (read from 1.2.3 and 1.2.4).
+# scripts/check-signing-identity.sh refuses to release a build signed any other way.
+designated => identifier "io.glyphio.app" and certificate leaf = H"5da3374140a2202f21bf9bce2574cd780b7ddbe2"

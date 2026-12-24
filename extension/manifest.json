@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Glyphio",
+  "version": "1.2.4",
+  "description": "Capture just the page: a region, the visible area or the whole scrolling page, straight into the Glyphio app.",
+  "minimum_chrome_version": "121",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6FK1QkWA3GRdyzUQyFr45lX3wAIYr8ZneZRHVnPlJfhvDvQN0bxU7Pb5nd1I3SmJyltSyzFOo5v2whgMpZlqtNay+5PsQNrtS/es5qK55udlgDUvDCzWO72z2C1ZtA2eodtPd+qaDigvi0jEcenHcAcyaVMLPkyNY1ifBvtI34AfLxoMMunbPwCMQ0ixPLM3G28AI88rOUHxv9599B0YGnwVdsV9/TBEpF7CDMkGkucpUtHJX1Jackl32G0QY44AfO6hMYQkPepUZ+PHX94BS5Rp3ZBjpS+BAmXWMCfG9ZU89up4pfK3/QaY4QZpyEu3fVSV9KQv9RnrMFicfQihAQIDAQAB",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "extension@glyphio.app",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  },
+  "permissions": ["activeTab", "scripting", "nativeMessaging", "storage"],
+  "optional_host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"],
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Capture this page with Glyphio",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/16.png", "32": "icons/32.png" }
+  },
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "commands": {
+    "snip": { "description": "Snip part of the page" },
+    "visible": { "description": "Capture the visible area" },
+    "full": { "description": "Capture the full page" },
+    "window": { "description": "Capture the browser window (needs the Glyphio app)" }
+  }
+}

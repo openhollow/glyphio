@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Glyphio</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <p id="problem" role="alert" hidden></p>
+    <div id="modes">
+      <button data-mode="snip"><b>Snip</b><span>Drag over part of the page</span></button>
+      <button data-mode="visible"><b>Visible area</b><span>The page as you see it</span></button>
+      <button data-mode="full"><b>Full page</b><span>Scrolls from top to bottom</span></button>
+      <button data-mode="window" disabled><b>Full window</b><span>With tabs and toolbar</span></button>
+    </div>
+    <label><input type="checkbox" id="silent" /> Copy straight to the clipboard</label>
+    <label><input type="checkbox" id="everywhere" /> Let Glyphio’s own shortcuts capture full pages here</label>
+    <p id="status" role="status">Looking for the Glyphio app…</p>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

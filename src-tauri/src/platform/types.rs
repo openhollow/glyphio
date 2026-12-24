@@ -31,6 +31,23 @@ pub struct PageGeometry {
     pub tree_still_building: bool,
 }
 
+/// Which kind of native-messaging manifest a browser reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserFamily {
+    Chromium,
+    Firefox,
+}
+
+/// Where one browser looks for the apps its extensions may talk to.
+#[derive(Clone, Debug)]
+pub struct BrowserFolder {
+    pub name: &'static str,
+    pub family: BrowserFamily,
+    /// The browser's own data folder: there once it has been run.
+    pub profile: std::path::PathBuf,
+    pub manifests: std::path::PathBuf,
+}
+
 /// What the browser will tell us about the page in its front window. Empty strings mean
 /// "didn't say" — no field is ever guessed.
 #[derive(Debug, Default, Clone)]

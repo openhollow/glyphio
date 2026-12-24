@@ -35,6 +35,9 @@
       "icons/icon.icns",
       "icons/icon.png"
     ],
+    "resources": {
+      "../extension/": "extension/"
+    },
     "externalBin": [
       "binaries/glyphio-engine",
       "binaries/glyphio-ocr"

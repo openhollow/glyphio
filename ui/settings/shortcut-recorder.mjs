@@ -1,7 +1,9 @@
 /**
  * Pure shortcut recording and validation rules shared by the Settings UI and its tests.
- * Stored values deliberately remain Tauri accelerators; only their presentation is macOS-like.
+ * Stored values deliberately remain Tauri accelerators; only their presentation follows the system.
  */
+
+import { OS } from '../shared/platform.mjs';
 
 export const CAPTURE_SHORTCUT_DEFAULTS = Object.freeze({
   shortcutCaptureFull: 'Alt+Shift+S',
@@ -107,6 +109,13 @@ const RESERVED = Object.freeze({
     ['Command+D', 'Win+D is reserved for showing the desktop.'],
     ['Command+Space', 'Win+Space is reserved for switching input language.'],
   ]),
+  linux: new Map([
+    ['Alt+Tab', 'Alt+Tab is reserved for switching windows.'],
+    ['Alt+F4', 'Alt+F4 is reserved for closing windows.'],
+    ['Control+Alt+Delete', 'Ctrl+Alt+Delete is reserved for logging out.'],
+    ['Command+L', 'Super+L is reserved for locking the screen.'],
+    ['Command+D', 'Super+D is reserved for showing the desktop.'],
+  ]),
 });
 
 /** The reason a chord is the system's on this platform, or null. */
@@ -193,12 +202,50 @@ export function normalizeAccelerator(accelerator) {
   return parsed ? [...parsed.modifiers, parsed.key].join('+') : null;
 }
 
-/** Format an accelerator for a macOS user without changing its persisted representation. */
-export function formatAccelerator(accelerator) {
+// What each physical key types on the user's keyboard layout, as `{ code: text }` from the
+// `keyboard_layout` command. Shortcuts are stored and registered by physical key (the US name
+// of the key in that position), so on AZERTY the stored `Q` is pressed with the key labelled A.
+let activeLayout = null;
+
+/** Use this layout table for every label from now on; `null` goes back to the US names. */
+export function setKeyboardLayout(layout) {
+  activeLayout = layout && typeof layout === 'object' ? layout : null;
+}
+
+/** The W3C `code` of a stored key name: `Q` → `KeyQ`, `1` → `Digit1`, `Comma` → `Comma`. */
+export function keyCode(key) {
+  if (/^[A-Z]$/.test(key)) return `Key${key}`;
+  if (/^[0-9]$/.test(key)) return `Digit${key}`;
+  return key;
+}
+
+/**
+ * What the key is called on `layout`: the character it types there, upper-cased like a
+ * keycap, or the US label when the layout says nothing about it.
+ */
+export function keyLabel(key, layout = activeLayout) {
+  const typed = layout?.[keyCode(key)];
+  if (typeof typed === 'string' && typed.trim() && [...typed].length === 1) {
+    return typed.toLocaleUpperCase();
+  }
+  return DISPLAY_KEYS.get(key) ?? key.replace(/^Numpad/, 'Num ');
+}
+
+/**
+ * Format an accelerator the way this system writes chords, without changing its persisted representation. The
+ * key is named as the active keyboard layout names it (see `setKeyboardLayout`).
+ */
+export function formatAccelerator(accelerator, layout = activeLayout, os = OS) {
   const parsed = parseAccelerator(accelerator);
   if (!parsed) return accelerator || 'Not set';
+  if (os !== 'macos') {
+    const names = { Control: 'Ctrl', Alt: 'Alt', Shift: 'Shift', Command: os === 'windows' ? 'Win' : 'Super' };
+    const words = { ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up' };
+    const plain = words[parsed.key] ?? (parsed.key.length > 2 && /[⌫⌦↩⇥]/.test(keyLabel(parsed.key, null)) ? parsed.key : keyLabel(parsed.key, layout));
+    return [...parsed.modifiers.map((modifier) => names[modifier]), plain].join('+');
+  }
   const symbols = { Control: '⌃', Alt: '⌥', Shift: '⇧', Command: '⌘' };
-  const key = DISPLAY_KEYS.get(parsed.key) ?? parsed.key.replace(/^Numpad/, 'Num ');
+  const key = keyLabel(parsed.key, layout);
   return `${parsed.modifiers.map((modifier) => symbols[modifier]).join('')}${key}`;
 }
 

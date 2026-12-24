@@ -32,17 +32,22 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 chrono = { version = "0.4", features = ["clock"] }
 uuid = { version = "1", features = ["v4"] }
 anyhow = "1"
-tokio = { version = "1", features = ["time", "net", "io-util", "sync"] }
+tokio = { version = "1", features = ["time", "net", "io-util", "sync", "signal"] }
 thiserror = "1"
 log = "0.4"
 dirs = "5"
+dunce = "1"
 base64 = "0.22"
 url = "2"
+percent-encoding = "2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Scrolling capture streams its rows into a PNG of unknown height (`capture/scroll/png_stream.rs`).
 # Both are already in the tree through `png`.
 flate2 = "1"
 crc32fast = "1"
+# The capture banner is drawn natively with the bundled Inter (`capture/banner.rs`).
+ab_glyph = "0.2"
+chrono-tz = "0.10"
 tauri-plugin-updater = "2.10.1"
 tauri-plugin-opener = "2.5.4"
 tauri-plugin-single-instance = { version = "2.4", features = ["deep-link"] }
@@ -56,12 +61,59 @@ core-foundation = "0.10"
 libc = "0.2"
 # NSWorkspace only, to ask macOS which app is frontmost (the window list can't answer that
 # reliably across displays, and the system-wide accessibility element refuses to).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSWorkspace", "NSRunningApplication", "NSWindow", "NSResponder", "NSPasteboard"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSWorkspace", "NSRunningApplication", "NSWindow", "NSResponder", "NSPasteboard", "NSImage"] }
 # The native login item (`SMAppService.mainApp`) and the launch Apple event that says whether
 # we were started by logging in. No scripting, no LaunchAgent plist.
 objc2 = "0.6"
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation", "block2"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventManager", "NSAppleEventDescriptor", "NSError", "objc2-core-services"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventManager", "NSAppleEventDescriptor", "NSError", "objc2-core-services", "NSData", "NSArray", "NSString", "NSDate", "NSFormatter", "NSDateFormatter", "NSLocale", "NSTimeZone"] }
+
+# Linux only: `src/platform/linux`.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+# X11: screen grabs, the window list, the pointer, XTest input and clipboard-owner events.
+# Pure Rust, already in the tree through tao.
+x11rb = { version = "0.13", features = ["randr", "xtest", "xfixes"] }
+# The image half of the clipboard, X11 and Wayland. Already in the tree through the clipboard
+# plugin.
+arboard = { version = "3.6", features = ["wayland-data-control"] }
+# The desktop's screenshot portal: the region picker everywhere, and the only way to capture
+# on Wayland. zbus is already in the tree through the keyring.
+futures-util = { version = "0.3", default-features = false }
+ashpd = { version = "0.12", default-features = false, features = ["tokio"] }
+
+# Windows only: `src/platform/windows`. The same `windows` release Tauri itself uses, so nothing
+# is built twice.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.61.3", features = [
+  "Foundation",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_DataExchange",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_JobObjects",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_Registry",
+  "Win32_System_StationsAndDesktops",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Accessibility",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 [features]
 # macOS diagnostics that call the OS directly (`src/platform/macos/probes`). Off by default so
@@ -91,6 +143,24 @@ required-features = ["macos-probes"]
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["rt"] }
+
+# Release builds trade compile time for a smaller, faster app (PERF-07). Fat LTO with one
+# codegen unit lets the optimiser inline across crates; `panic = "abort"` is deliberately NOT
+# set, because a panic inside a Tauri command must stay a recoverable error. Debug symbols stay
+# out of the shipped binary; `CARGO_PROFILE_RELEASE_STRIP=false` keeps them for a profiling
+# build.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+# Workaround for the Command Line Tools 27.2 linker (ld-27106): with a deployment target set,
+# which Tauri always does, stripping makes it write dylibs dyld rejects ("mis-aligned LINKEDIT
+# string pool"), so rustc cannot load proc-macros (E0463). build-override covers only
+# proc-macros and build scripts, so the shipped binaries stay stripped. Delete this table once
+# Apple ships a fixed linker.
+[profile.release.build-override]
+strip = false
 
 [workspace]
 members = ["crates/snippet-store", "crates/sync-proto", "crates/sync-client"]

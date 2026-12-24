@@ -2,7 +2,7 @@
  * This file is part of espanso (Glyphio fork).
  *
  * GLYPHIO DEVIATION: this extension is Glyphio-specific. It bridges the engine to the
- * Glyphio desktop app over a unix socket (env `GLYPHIO_IPC_SOCKET`, exported by the app
+ * Glyphio desktop app over a unix socket, or a named pipe on Windows (env `GLYPHIO_IPC_SOCKET`, exported by the app
  * when it spawns the engine sidecar), so interactive snippet kinds can use native Tauri
  * windows instead of modulo/wxWidgets (which this fork does not build):
  *
@@ -22,7 +22,6 @@
  */
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use thiserror::Error;
@@ -86,18 +85,9 @@ fn request(op: &str, snippet_id: &str) -> anyhow::Result<Response> {
     let socket_path = std::env::var("GLYPHIO_IPC_SOCKET")
         .map_err(|_| GlyphioExtensionError::SocketNotConfigured)?;
 
-    let mut stream = UnixStream::connect(&socket_path)
-        .map_err(|e| GlyphioExtensionError::ConnectFailed(e.to_string()))?;
-    stream.set_write_timeout(Some(CONNECT_TIMEOUT))?;
-    stream.set_read_timeout(Some(RESPONSE_TIMEOUT))?;
-
-    let req = serde_json::json!({ "op": op, "snippetId": snippet_id });
-    stream.write_all(req.to_string().as_bytes())?;
-    stream.write_all(b"\n")?;
-    stream.flush()?;
-
-    let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line)?;
+    let mut req = serde_json::json!({ "op": op, "snippetId": snippet_id }).to_string();
+    req.push('\n');
+    let line = exchange(&socket_path, &req)?;
     let resp: serde_json::Value = serde_json::from_str(line.trim())
         .map_err(|e| GlyphioExtensionError::BadResponse(e.to_string()))?;
 
@@ -120,6 +110,60 @@ fn request(op: &str, snippet_id: &str) -> anyhow::Result<Response> {
     }
 }
 
+/// Send one request line and read one response line.
+#[cfg(unix)]
+fn exchange(address: &str, request: &str) -> anyhow::Result<String> {
+    let mut stream = std::os::unix::net::UnixStream::connect(address)
+        .map_err(|e| GlyphioExtensionError::ConnectFailed(e.to_string()))?;
+    stream.set_write_timeout(Some(CONNECT_TIMEOUT))?;
+    stream.set_read_timeout(Some(RESPONSE_TIMEOUT))?;
+    talk(&mut stream, request)
+}
+
+/// Pipes have no timeouts, so the exchange runs on a thread that is given up on instead.
+#[cfg(windows)]
+fn exchange(address: &str, request: &str) -> anyhow::Result<String> {
+    let mut pipe = open_pipe(address)?;
+    let request = request.to_owned();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(talk(&mut pipe, &request));
+    });
+    rx.recv_timeout(RESPONSE_TIMEOUT)
+        .map_err(|_| GlyphioExtensionError::BadResponse("no answer in time".into()))?
+}
+
+/// A pipe is busy for the moment between one client connecting and the next instance opening.
+#[cfg(windows)]
+fn open_pipe(address: &str) -> anyhow::Result<std::fs::File> {
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let deadline = std::time::Instant::now() + CONNECT_TIMEOUT;
+    loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(address)
+        {
+            Ok(pipe) => return Ok(pipe),
+            Err(e)
+                if e.raw_os_error() == Some(ERROR_PIPE_BUSY)
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(GlyphioExtensionError::ConnectFailed(e.to_string()).into()),
+        }
+    }
+}
+
+fn talk<S: std::io::Read + Write>(stream: &mut S, request: &str) -> anyhow::Result<String> {
+    stream.write_all(request.as_bytes())?;
+    stream.flush()?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line)?;
+    Ok(line)
+}
+
 #[derive(Error, Debug)]
 pub enum GlyphioExtensionError {
     #[error("missing 'snippet_id' parameter")]
@@ -132,4 +176,37 @@ pub enum GlyphioExtensionError {
     BadResponse(String),
     #[error("{0}")]
     AppError(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever carries it, the exchange is one line each way.
+    #[test]
+    fn one_line_out_and_one_line_back() {
+        struct Peer {
+            sent: Vec<u8>,
+            reply: std::io::Cursor<Vec<u8>>,
+        }
+        impl std::io::Read for Peer {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.reply.read(buf)
+            }
+        }
+        impl Write for Peer {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.sent.write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut peer = Peer {
+            sent: Vec::new(),
+            reply: std::io::Cursor::new(b"{\"ok\":true}\nmore".to_vec()),
+        };
+        assert_eq!(talk(&mut peer, "hello\n").unwrap(), "{\"ok\":true}\n");
+        assert_eq!(peer.sent, b"hello\n");
+    }
 }

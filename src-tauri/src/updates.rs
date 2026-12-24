@@ -22,6 +22,9 @@
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::UpdaterExt;
 
+/// Where every release is published.
+const DOWNLOADS: &str = "https://github.com/glyphiohq/glyphio/releases/latest";
+
 /// How the running copy of Glyphio got here, which decides who is allowed to replace it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Install {
@@ -55,6 +58,9 @@ pub enum Status {
     Available { version: String, notes: String, date: String },
     /// A newer version exists but Homebrew owns this install — hand over the command.
     ManagedElsewhere { version: String, command: String },
+    /// A newer version exists, but this copy can't replace itself: a system package or an
+    /// unpacked folder.
+    Download { version: String, url: String },
     Failed { error: String },
 }
 
@@ -72,6 +78,8 @@ pub async fn check(app: &AppHandle) -> Status {
                     version: update.version.clone(),
                     command: "brew upgrade --cask glyphio".into(),
                 }
+            } else if !crate::platform::current().install.self_updates() {
+                Status::Download { version: update.version.clone(), url: DOWNLOADS.into() }
             } else {
                 Status::Available {
                     version: update.version.clone(),
@@ -97,6 +105,9 @@ pub async fn check(app: &AppHandle) -> Status {
 pub async fn install(app: &AppHandle) -> anyhow::Result<()> {
     if Install::detect(app) == Install::Homebrew {
         anyhow::bail!("this copy is managed by Homebrew — run `brew upgrade --cask glyphio`");
+    }
+    if !crate::platform::current().install.self_updates() {
+        anyhow::bail!("this copy can't replace itself; download the new version from {DOWNLOADS}");
     }
     let update = app
         .updater()?
@@ -150,6 +161,7 @@ pub fn check_in_background(app: &AppHandle) {
             Status::ManagedElsewhere { version, .. } => {
                 log::info!("update available: {version} (Homebrew-managed install)");
             }
+            Status::Download { version, .. } => log::info!("update available: {version} (to download)"),
             Status::UpToDate { version } => log::info!("up to date ({version})"),
             Status::Failed { .. } => {}
         }

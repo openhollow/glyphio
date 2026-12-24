@@ -83,13 +83,13 @@ impl Supervisor {
 
         let cmd = app
             .shell()
-            .sidecar("glyphio-engine")?
+            .sidecar(crate::platform::current().process.engine_sidecar())?
             .args(["daemon"])
             .env("ESPANSO_CONFIG_DIR", s(&paths.engine_config))
             .env("ESPANSO_RUNTIME_DIR", s(&paths.engine_runtime()))
             .env("ESPANSO_PACKAGE_DIR", s(&paths.engine_packages()))
             // The fork's `glyphio` render extension calls back here for popup/form kinds.
-            .env("GLYPHIO_IPC_SOCKET", s(&paths.bridge_socket()));
+            .env("GLYPHIO_IPC_SOCKET", crate::platform::local_socket::address(&paths.bridge_socket()));
 
         self.stopping.store(false, Ordering::SeqCst);
         let (mut rx, child) = cmd.spawn()?;
@@ -186,6 +186,7 @@ impl Supervisor {
                 }
             }
         });
+        crate::platform::current().process.adopt(child.pid());
         pidfile::write_pid(&paths.engine_runtime(), child.pid());
         *self.started_at.lock().unwrap() = Some(Instant::now());
         *self.child.lock().unwrap() = Some(child);

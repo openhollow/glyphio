@@ -9,7 +9,7 @@ use std::time::Duration;
 use image::RgbaImage;
 
 use super::{
-    AppShell, Autostart, BrowserMeta, DisplayBounds, FrontWindow, InputInjector, Installation, PageGeometry,
+    AppShell, Autostart, BrowserMeta, DateStyle, DisplayBounds, KeyboardLayout, LocaleDates, FrontWindow, InputInjector, Installation, PageGeometry,
     PageInspector, Pasteboard, PermissionKind, Permissions, PickKind, ProcessControl, Progress, RegionPicker,
     ScreenCapturer, WindowQuery,
 };
@@ -32,6 +32,13 @@ pub struct Fake {
     pub login_item: Mutex<bool>,
     pub read_only: bool,
     pub bundle_ids: Vec<(PathBuf, String)>,
+    /// What [`Pasteboard::write_png`] was given; `refuse_copy` makes it fail.
+    pub copied: Mutex<Vec<Vec<u8>>>,
+    pub refuse_copy: bool,
+    /// What [`WindowQuery::session_locked`] answers.
+    pub locked: bool,
+    /// What [`KeyboardLayout::key_labels`] answers.
+    pub key_labels: Option<Vec<(String, String)>>,
 }
 
 impl Fake {
@@ -103,17 +110,20 @@ impl WindowQuery for Fake {
     fn foreground_app_name(&self) -> String {
         "Fake App".into()
     }
+    fn session_locked(&self) -> bool {
+        self.locked
+    }
 }
 
 impl PageInspector for Fake {
-    fn page_geometry(&self, _: i32, _: Duration) -> Option<PageGeometry> {
+    fn page_geometry(&self, _: i32, _: Option<super::Rect>, _: Duration) -> Option<PageGeometry> {
         let ((x, y), (w, h)) = self.display();
         Some(PageGeometry { window: (x, y, w, h), web_visible: None, tree_still_building: false })
     }
     fn browser_meta(&self, _: i32, _: &str) -> BrowserMeta {
         BrowserMeta { page_title: "Page".into(), url: "https://example.com/".into(), profile: String::new() }
     }
-    fn scroll_progress(&self, _: (f64, f64)) -> Option<Progress> {
+    fn scroll_progress(&self, _: (f64, f64), _: Option<super::Rect>) -> Option<Progress> {
         self.progress
     }
     fn release(&self) {
@@ -147,6 +157,25 @@ impl Pasteboard for Fake {
     }
     fn is_concealed(&self) -> bool {
         self.concealed
+    }
+    fn write_png(&self, png: &[u8]) -> anyhow::Result<()> {
+        if self.refuse_copy {
+            anyhow::bail!("the pasteboard refused the image");
+        }
+        self.copied.lock().unwrap().push(png.to_vec());
+        Ok(())
+    }
+}
+
+impl LocaleDates for Fake {
+    fn format(&self, millis: i64, date: DateStyle, time: DateStyle, locale: Option<&str>, zone: Option<&str>) -> Option<String> {
+        Some(format!("{millis} {date:?}/{time:?} {} {}", locale.unwrap_or("-"), zone.unwrap_or("-")))
+    }
+}
+
+impl KeyboardLayout for Fake {
+    fn key_labels(&self) -> Option<Vec<(String, String)>> {
+        self.key_labels.clone()
     }
 }
 
@@ -291,8 +320,8 @@ mod tests {
     fn inspector_reports_the_configured_scroll_position() {
         let p = Progress { offset: 10.0, extent: 1000.0, viewport: 100.0 };
         let f = Fake { screen: (8, 8), progress: Some(p), ..Default::default() };
-        assert_eq!(f.scroll_progress((0.0, 0.0)), Some(p));
-        assert!(f.page_geometry(42, Duration::ZERO).unwrap().web_visible.is_none());
+        assert_eq!(f.scroll_progress((0.0, 0.0), None), Some(p));
+        assert!(f.page_geometry(42, None, Duration::ZERO).unwrap().web_visible.is_none());
         assert_eq!(f.browser_meta(42, "Fake App").url, "https://example.com/");
         f.release();
         assert_eq!(*f.calls.lock().unwrap(), vec!["release"]);

@@ -7,6 +7,8 @@ use std::process::Command;
 
 use anyhow::{bail, Context};
 
+use crate::platform::{BrowserFamily, BrowserFolder};
+
 pub struct Os;
 
 impl crate::platform::Installation for Os {
@@ -49,4 +51,57 @@ impl crate::platform::Installation for Os {
         }
         Ok(())
     }
+
+    /// Through Launch Services rather than by running the executable, so the app is its own
+    /// process to macOS and keeps its own permissions instead of borrowing the browser's.
+    fn start_in_background(&self, bundle: &Path) -> anyhow::Result<()> {
+        let out = Command::new("/usr/bin/open")
+            .arg("-g")
+            .arg(bundle)
+            .args(["--args", crate::startup::LOGIN_LAUNCH_ARGUMENT])
+            .output()
+            .context("running open")?;
+        if !out.status.success() {
+            bail!("could not start Glyphio: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(())
+    }
+
+    fn browser_folders(&self) -> Vec<BrowserFolder> {
+        dirs::data_dir().map(|support| folders_in(&support)).unwrap_or_default()
+    }
+}
+
+/// Each browser's documented per-user folder, under `~/Library/Application Support`.
+fn folders_in(support: &Path) -> Vec<BrowserFolder> {
+    const CHROMIUM: [(&str, &str); 11] = [
+        ("Google Chrome", "Google/Chrome"),
+        ("Google Chrome Beta", "Google/Chrome Beta"),
+        ("Google Chrome Dev", "Google/Chrome Dev"),
+        ("Google Chrome Canary", "Google/Chrome Canary"),
+        ("Chromium", "Chromium"),
+        ("Microsoft Edge", "Microsoft Edge"),
+        ("Brave", "BraveSoftware/Brave-Browser"),
+        ("Vivaldi", "Vivaldi"),
+        ("Arc", "Arc/User Data"),
+        ("Opera", "com.operasoftware.Opera"),
+        ("Opera GX", "com.operasoftware.OperaGX"),
+    ];
+    let mut out: Vec<BrowserFolder> = CHROMIUM
+        .iter()
+        .map(|&(name, folder)| BrowserFolder {
+            name,
+            family: BrowserFamily::Chromium,
+            profile: support.join(folder),
+            manifests: support.join(folder).join("NativeMessagingHosts"),
+        })
+        .collect();
+    // Profiles live in `Firefox`, but manifests are read from the vendor's `Mozilla` folder.
+    out.push(BrowserFolder {
+        name: "Firefox",
+        family: BrowserFamily::Firefox,
+        profile: support.join("Firefox"),
+        manifests: support.join("Mozilla/NativeMessagingHosts"),
+    });
+    out
 }

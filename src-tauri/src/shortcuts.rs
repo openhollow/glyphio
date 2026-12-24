@@ -22,30 +22,32 @@ const STOP_KEY: &str = "Escape";
 /// Escape to something of their own still gets their binding the rest of the time.
 static STOP_KEY_ARMED: AtomicBool = AtomicBool::new(false);
 
+/// What each capture binding is called, in the order of `Settings::capture_shortcuts`.
+const CAPTURE_LABELS: [&str; 14] = [
+    "Visible area",
+    "Region (snip)",
+    "Full window",
+    "Frontmost window",
+    "Browser page",
+    "Scrolling area",
+    "Scrolling page",
+    "Visible area (clipboard)",
+    "Region (clipboard)",
+    "Full window (clipboard)",
+    "Frontmost window (clipboard)",
+    "Browser page (clipboard)",
+    "Scrolling area (clipboard)",
+    "Scrolling page (clipboard)",
+];
+
 /// Validate shortcuts at the same boundary that persists them. The recorder catches these
 /// mistakes immediately, while this guard keeps another caller of `save_settings` from writing
 /// a binding that the global-shortcut plugin will later ignore or dispatch ambiguously.
 pub fn validate_settings(settings: &crate::settings::Settings) -> anyhow::Result<()> {
-    let capture_labels = [
-        "Visible area",
-        "Region (snip)",
-        "Full window",
-        "Frontmost window",
-        "Browser page",
-        "Scrolling area",
-        "Scrolling page",
-        "Visible area (clipboard)",
-        "Region (clipboard)",
-        "Full window (clipboard)",
-        "Frontmost window (clipboard)",
-        "Browser page (clipboard)",
-        "Scrolling area (clipboard)",
-        "Scrolling page (clipboard)",
-    ];
     let captures = settings.capture_shortcuts();
     let mut configured: Vec<(&str, Shortcut)> = Vec::new();
 
-    for ((accelerator, _, _), label) in captures.iter().zip(capture_labels) {
+    for ((accelerator, _, _), label) in captures.iter().zip(CAPTURE_LABELS) {
         validate_one(accelerator, label, true, &mut configured)?;
     }
     for (accelerator, label) in [
@@ -186,6 +188,9 @@ impl Registrar for PluginRegistrar<'_> {
 pub fn register(app: &AppHandle) -> Vec<ShortcutStatus> {
     let state = app.state::<AppState>();
     let wanted = bindings(&state.settings.lock().unwrap());
+    if let Some(desktop) = &crate::platform::current().desktop_shortcuts {
+        return register_with_desktop(app, &wanted, &**desktop);
+    }
     let status = state
         .shortcuts
         .lock()
@@ -193,6 +198,87 @@ pub fn register(app: &AppHandle) -> Vec<ShortcutStatus> {
         .apply(&wanted, &mut PluginRegistrar(app));
     crate::tray::set_shortcut_problem(app, problem_summary(&status));
     status
+}
+
+/// Where the desktop does the binding: the registry only settles duplicates and invalid chords,
+/// and the desktop's answer, which can take as long as its dialog is open, corrects the rest.
+fn register_with_desktop(
+    app: &AppHandle,
+    wanted: &[Binding],
+    desktop: &dyn crate::platform::DesktopShortcuts,
+) -> Vec<ShortcutStatus> {
+    struct AcceptAll;
+    impl Registrar for AcceptAll {
+        fn register(&mut self, _: Shortcut) -> Result<(), String> {
+            Ok(())
+        }
+        fn unregister(&mut self, _: Shortcut) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let state = app.state::<AppState>();
+    // The desktop keeps what it already has when nothing changed, and so does its last answer.
+    let previous = state.shortcuts.lock().unwrap().status().to_vec();
+    let status = state.shortcuts.lock().unwrap().apply(wanted, &mut AcceptAll);
+    let offered = status
+        .iter()
+        .zip(wanted)
+        .filter(|(s, _)| s.registration == Registration::Registered)
+        .filter_map(|(_, b)| {
+            Some(crate::platform::DesktopShortcut {
+                id: b.key,
+                description: label(b.key).to_string(),
+                chord: Shortcut::from_str(&b.accelerator).ok()?,
+            })
+        })
+        .collect();
+    let (pressed, answer) = (app.clone(), app.clone());
+    let changed = desktop.bind(
+        offered,
+        Box::new(move |id| {
+            let chord = pressed.state::<AppState>().shortcuts.lock().unwrap().chord(id);
+            if let Some(chord) = chord {
+                press(&pressed, &chord);
+            }
+        }),
+        Box::new(move |result| {
+            let (assigned, reason) = match result {
+                Ok(ids) => (ids, "your desktop left it unassigned".to_string()),
+                Err(e) => (Vec::new(), e),
+            };
+            log::info!("desktop shortcuts: {} assigned", assigned.len());
+            let status = answer.state::<AppState>().shortcuts.lock().unwrap().settle(&assigned, &reason);
+            crate::tray::set_shortcut_problem(&answer, problem_summary(&status));
+        }),
+    );
+    if changed {
+        crate::tray::set_shortcut_problem(app, problem_summary(&status));
+        return status;
+    }
+    let assigned: Vec<String> = previous
+        .iter()
+        .filter(|s| s.registration == Registration::Registered)
+        .map(|s| s.key.to_string())
+        .collect();
+    let reason = previous
+        .iter()
+        .find_map(|s| match &s.registration {
+            Registration::Refused(r) => Some(r.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let status = state.shortcuts.lock().unwrap().settle(&assigned, &reason);
+    status
+}
+
+/// The words the shortcut settings use for `key`'s action.
+fn label(key: &str) -> &'static str {
+    match key {
+        "shortcutOpenHistory" => "Open capture history",
+        "shortcutOpenPalette" => "Snippet search",
+        "shortcutOpenClipboard" => "Open clipboard history",
+        _ => CAPTURE_KEYS.iter().position(|k| *k == key).map_or("Glyphio", |i| CAPTURE_LABELS[i]),
+    }
 }
 
 /// The last results, without registering anything.
@@ -265,6 +351,11 @@ pub fn handler(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
         crate::capture::scroll::request_stop();
         return;
     }
+    press(app, shortcut);
+}
+
+/// A chord of ours was pressed: hand it to a listening Test button, or do what it is bound to.
+fn press(app: &AppHandle, shortcut: &Shortcut) {
     let action = {
         let state = app.state::<AppState>();
         let mut registry = state.shortcuts.lock().unwrap();
@@ -277,6 +368,11 @@ pub fn handler(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
             _ => return,
         }
     };
+    run(app, action);
+}
+
+/// Do what a shortcut or a `glyphio --capture` command asks for.
+pub fn run(app: &AppHandle, action: Action) {
     let app = app.clone();
     match action {
         Action::Capture { mode, silent } => dispatch_capture(app, mode, silent),
@@ -337,14 +433,13 @@ mod tests {
             .to_string()
             .contains("invalid"));
 
+        // Whatever this platform lists first.
+        let (chord, reason) = crate::platform::reserved::reserved_for(crate::platform::reserved::current_os())[0];
         let reserved = Settings {
-            shortcut_capture_full: "Shift+Command+4".into(),
+            shortcut_capture_full: chord.into(),
             ..Settings::default()
         };
-        assert!(validate_settings(&reserved)
-            .unwrap_err()
-            .to_string()
-            .contains("macOS screenshots"));
+        assert!(validate_settings(&reserved).unwrap_err().to_string().contains(reason));
 
         let colliding = Settings {
             shortcut_capture_visible: "Shift+Option+KeyS".into(),

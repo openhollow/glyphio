@@ -47,6 +47,27 @@ pub fn screen_recording_probe() -> bool {
     screencapturekit::shareable_content::SCShareableContent::get().is_ok()
 }
 
+/// The designated requirement macOS files this app's grants under. Read once: a running app's
+/// signature does not change.
+pub fn code_requirement() -> Option<String> {
+    static REQUIREMENT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    REQUIREMENT
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok()?;
+            let signed = crate::install::bundle_of(&exe).unwrap_or(exe);
+            let out = std::process::Command::new("/usr/bin/codesign").args(["-d", "-r-"]).arg(signed).output().ok()?;
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            requirement_in(&text)
+        })
+        .clone()
+}
+
+/// The requirement in what `codesign -d -r-` prints; `# ` marks an ad-hoc one, which is
+/// different for every build and so says nothing.
+fn requirement_in(text: &str) -> Option<String> {
+    text.lines().find_map(|l| l.strip_prefix("designated => ")).map(|r| r.trim().to_string())
+}
+
 /// `tccutil reset <service> <bundle id>`, user scope. Only this app's own entry is touched.
 pub fn reset(kind: crate::platform::PermissionKind) -> anyhow::Result<()> {
     let service = match kind {
@@ -61,5 +82,17 @@ pub fn reset(kind: crate::platform::PermissionKind) -> anyhow::Result<()> {
         Ok(())
     } else {
         anyhow::bail!("tccutil failed: {}", String::from_utf8_lossy(&out.stderr).trim())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_requirement_is_read_from_a_real_signature_only() {
+        let signed = "Executable=/A/B\ndesignated => identifier \"io.glyphio.app\" and certificate leaf = H\"ab\"\n";
+        assert_eq!(requirement_in(signed).unwrap(), "identifier \"io.glyphio.app\" and certificate leaf = H\"ab\"");
+        assert_eq!(requirement_in("# designated => cdhash H\"12\"\n"), None);
     }
 }

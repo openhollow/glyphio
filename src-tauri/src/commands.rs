@@ -1,6 +1,5 @@
 //! Tauri command surface exposed to the webview frontend.
 
-use base64::Engine;
 use tauri::{AppHandle, Manager, State};
 
 use snippet_store::{Group, GroupUpdate, NewGroup, NewSnippet, Snippet, SnippetUpdate};
@@ -195,7 +194,16 @@ pub fn get_settings(state: State<AppState>) -> Settings {
     state.settings.lock().unwrap().clone()
 }
 
+/// Why a portable copy has no login item, for Settings and setup.
+pub const PORTABLE_LOGIN_NOTE: &str =
+    "This is a portable copy of Glyphio, so it doesn't open at login. Install it to use Launch at Login.";
+
 pub(crate) fn set_login_item(_app: &AppHandle, state: &AppState, want: bool) -> CmdResult<()> {
+    if crate::paths::location().portable {
+        // Turning it off is always true already; turning it on would point login at a folder
+        // that may be on a stick in someone's pocket.
+        return if want { Err(PORTABLE_LOGIN_NOTE.into()) } else { Ok(()) };
+    }
     let outcome = crate::platform::current().autostart.set_enabled(want);
     let failure = match &outcome {
         crate::autostart::Outcome::Failed(e) => Some(e.clone()),
@@ -217,6 +225,9 @@ pub(crate) fn set_login_item(_app: &AppHandle, state: &AppState, want: bool) -> 
 #[tauri::command]
 pub fn login_item_notice(state: State<AppState>) -> Option<String> {
     use crate::autostart::Outcome;
+    if crate::paths::location().portable {
+        return Some(PORTABLE_LOGIN_NOTE.into());
+    }
     let outcome = state.login_item_outcome.lock().unwrap().clone();
     let note = state.login_item_note.lock().unwrap().clone();
     let first = match outcome {
@@ -267,6 +278,19 @@ pub fn save_settings(
 }
 
 /// How each configured shortcut fared with the system, for Settings.
+/// What each character key types on the active keyboard layout, as `{ code: text }`, so
+/// Settings can label a shortcut with the key the user actually presses. Empty when the
+/// platform cannot tell. Synchronous on purpose: macOS only answers on the main thread.
+#[tauri::command]
+pub fn keyboard_layout() -> std::collections::BTreeMap<String, String> {
+    crate::platform::current()
+        .keyboard
+        .key_labels()
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
 #[tauri::command]
 pub fn shortcut_status(app: AppHandle) -> Vec<crate::shortcuts::registry::ShortcutStatus> {
     crate::shortcuts::status(&app)
@@ -274,53 +298,63 @@ pub fn shortcut_status(app: AppHandle) -> Vec<crate::shortcuts::registry::Shortc
 
 // ---- history ---------------------------------------------------------------
 
-#[tauri::command]
-pub fn save_capture(
-    state: State<AppState>,
+/// Run blocking image or file work off the async runtime's worker threads, so a large PNG
+/// never stalls other commands, and flatten the join error into the command's error.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> CmdResult<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(err)?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[derive(serde::Deserialize)]
+struct SaveCaptureArgs {
     meta: NewCapture,
-    full_png_base64: String,
-    thumb_png_base64: String,
-) -> CmdResult<CaptureMeta> {
-    let engine = base64::engine::general_purpose::STANDARD;
-    let full = engine
-        .decode(strip_data_url(&full_png_base64))
-        .map_err(err)?;
-    let thumb = engine
-        .decode(strip_data_url(&thumb_png_base64))
-        .map_err(err)?;
-    let (max_count, max_bytes) = {
-        let s = state.settings.lock().unwrap();
-        (s.history_max_count, s.history_max_bytes)
-    };
-    state
-        .history
-        .save(meta, &full, &thumb, max_count, max_bytes)
-        .map_err(err)
+}
+
+/// Save a capture the editor rendered (the legacy delivery path). Body: the content PNG.
+/// Header: `{ meta }`. The thumbnail is made here, not in the page.
+#[tauri::command]
+pub async fn save_capture(app: AppHandle, request: tauri::ipc::Request<'_>) -> CmdResult<CaptureMeta> {
+    let (full, args): (Vec<u8>, SaveCaptureArgs) = crate::ipc_bytes::read(&request)?;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let thumb = crate::capture::thumbnail_from_png(&full, crate::capture::THUMB_WIDTH)?;
+        let (max_count, max_bytes) = {
+            let s = state.settings.lock().unwrap();
+            (s.history_max_count, s.history_max_bytes)
+        };
+        state.history.save(args.meta, &full, &thumb, max_count, max_bytes)
+    })
+    .await
+}
+
+#[derive(serde::Deserialize)]
+struct UpdateCaptureArgs {
+    id: String,
+    patch: crate::history::CaptureUpdate,
 }
 
 /// Edit a stored capture after the fact: note, banner on/off, and optionally a replacement
-/// content PNG (re-crop / redact). The original `captured_at` timestamp is never touched.
+/// content PNG (re-crop / redact) as the body, empty for none. Header: `{ id, patch }`. The
+/// original `captured_at` timestamp is never touched; a new thumbnail is made here.
 #[tauri::command]
-pub fn update_capture(
-    state: State<AppState>,
-    id: String,
-    patch: crate::history::CaptureUpdate,
-    full_png_base64: Option<String>,
-    thumb_png_base64: Option<String>,
-) -> CmdResult<CaptureMeta> {
-    let engine = base64::engine::general_purpose::STANDARD;
-    let full = full_png_base64
-        .map(|b| engine.decode(strip_data_url(&b)))
-        .transpose()
-        .map_err(err)?;
-    let thumb = thumb_png_base64
-        .map(|b| engine.decode(strip_data_url(&b)))
-        .transpose()
-        .map_err(err)?;
-    state
-        .history
-        .update(&id, patch, full.as_deref(), thumb.as_deref())
-        .map_err(err)
+pub async fn update_capture(app: AppHandle, request: tauri::ipc::Request<'_>) -> CmdResult<CaptureMeta> {
+    let (full, args): (Vec<u8>, UpdateCaptureArgs) = crate::ipc_bytes::read(&request)?;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let full = (!full.is_empty()).then_some(full);
+        let thumb = full
+            .as_deref()
+            .map(|png| crate::capture::thumbnail_from_png(png, crate::capture::THUMB_WIDTH))
+            .transpose()?;
+        state
+            .history
+            .update(&args.id, args.patch, full.as_deref(), thumb.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -328,37 +362,109 @@ pub fn list_captures(state: State<AppState>) -> CmdResult<Vec<CaptureMeta>> {
     state.history.list().map_err(err)
 }
 
-/// Returns the full PNG as a base64 data URL (used by history Open/Copy/Download).
-#[tauri::command]
-pub fn read_capture_data_url(state: State<AppState>, id: String) -> CmdResult<String> {
-    let meta = state
-        .history
-        .get(&id)
-        .map_err(err)?
-        .ok_or("capture not found")?;
-    let bytes = std::fs::read(&meta.full_path).map_err(err)?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Ok(format!("data:image/png;base64,{b64}"))
+/// What the editor knows about the capture it is showing, for [`render_banner_strip`].
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BannerRequest {
+    pub captured_at: String,
+    #[serde(default)]
+    pub window_title: String,
+    #[serde(default)]
+    pub page_title: String,
+    #[serde(default)]
+    pub page_url: String,
+    #[serde(default)]
+    pub profile: String,
+    pub dpr: f64,
+    #[serde(default)]
+    pub note: String,
+    pub width: u32,
 }
 
-/// Put a base64 PNG on the system clipboard.
+/// The banner strip for a capture `width` pixels wide, as PNG bytes, drawn natively with the
+/// current settings. Empty when there is nothing to show; the editor then shows the capture alone.
+#[tauri::command]
+pub async fn render_banner_strip(state: State<'_, AppState>, request: BannerRequest) -> CmdResult<tauri::ipc::Response> {
+    let style = crate::capture::banner::Style::from(&*state.settings.lock().unwrap());
+    let png = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+        let meta = crate::capture::banner::Meta {
+            captured_at: request.captured_at,
+            window_title: request.window_title,
+            page_title: request.page_title,
+            page_url: request.page_url,
+            profile: request.profile,
+            dpr: request.dpr,
+        };
+        let dates = &*crate::platform::current().dates;
+        let Some(strip) = crate::capture::banner::render_strip(&style, &meta, &request.note, request.width, dates) else {
+            return Ok(Vec::new());
+        };
+        let mut out = std::io::Cursor::new(Vec::new());
+        strip.write_to(&mut out, image::ImageFormat::Png)?;
+        Ok(out.into_inner())
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
+    Ok(tauri::ipc::Response::new(png))
+}
+
+/// One stored capture (history or scratch), for the editor opening it. `None` once it has been
+/// deleted or evicted.
+#[tauri::command]
+pub fn get_capture(state: State<AppState>, id: String) -> CmdResult<Option<CaptureMeta>> {
+    state.history.get(&id).map_err(err)
+}
+
+/// The full stored PNG of one capture, as raw bytes (history Open/Copy/Download, and the
+/// editor when the file URL cannot be fetched).
+#[tauri::command]
+pub async fn read_capture_png(app: AppHandle, id: String) -> CmdResult<tauri::ipc::Response> {
+    let bytes = blocking(move || {
+        let meta = app
+            .state::<AppState>()
+            .history
+            .get(&id)?
+            .ok_or_else(|| anyhow::anyhow!("capture not found"))?;
+        Ok(std::fs::read(&meta.full_path)?)
+    })
+    .await?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Copy a stored capture as History shows it (banner included when on), natively.
+#[tauri::command]
+pub async fn copy_stored_capture(app: AppHandle, id: String) -> CmdResult<()> {
+    blocking(move || {
+        let png = crate::capture::export_stored(&app, &id)?;
+        put_png_on_clipboard(&app, &png)
+    })
+    .await
+}
+
+/// Save a stored capture as History shows it (banner included when on) to `path`.
+#[tauri::command]
+pub async fn export_stored_capture(app: AppHandle, id: String, path: String) -> CmdResult<()> {
+    blocking(move || {
+        let png = crate::capture::export_stored(&app, &id)?;
+        Ok(std::fs::write(&path, png)?)
+    })
+    .await
+}
+
+/// Put a PNG (the raw body) on the system clipboard.
 ///
 /// Copying goes through the OS rather than `navigator.clipboard`, whose write is gated on a
 /// *transient user activation* — a real click in the page. Copy-on-open has no click behind
 /// it, so the web API refused it ("not allowed by the user agent") and every capture opened
 /// with an apologetic error instead of the image on the clipboard.
+///
+/// The PNG goes on the pasteboard as it is (with a TIFF beside it) when the platform can do
+/// that, so nothing is decoded; otherwise it is decoded to RGBA for the clipboard plugin.
 #[tauri::command]
-pub fn copy_image_to_clipboard(app: AppHandle, png_base64: String) -> CmdResult<()> {
-    use tauri_plugin_clipboard_manager::ClipboardExt;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(strip_data_url(&png_base64))
-        .map_err(err)?;
-    // The clipboard wants raw RGBA + dimensions, not an encoded PNG.
-    let img = image::load_from_memory(&bytes).map_err(err)?.to_rgba8();
-    let (w, h) = img.dimensions();
-    app.clipboard()
-        .write_image(&tauri::image::Image::new(&img.into_raw(), w, h))
-        .map_err(err)
+pub async fn copy_image_to_clipboard(app: AppHandle, request: tauri::ipc::Request<'_>) -> CmdResult<()> {
+    let (bytes, _): (Vec<u8>, serde_json::Value) = crate::ipc_bytes::read(&request)?;
+    blocking(move || put_png_on_clipboard(&app, &bytes)).await
     // Deliberately NOT suppressed from clipboard history. It was, to keep a screenshot from
     // appearing twice in the merged History — and that traded a small redundancy for the
     // clipboard list misreporting what is on the clipboard. Captures auto-copy when the editor
@@ -367,47 +473,76 @@ pub fn copy_image_to_clipboard(app: AppHandle, png_base64: String) -> CmdResult<
     // problem than a list that lies.
 }
 
-/// Write a base64 PNG (optionally a data URL) to a user-chosen path (editor Download).
-#[tauri::command]
-pub fn save_file(path: String, png_base64: String) -> CmdResult<()> {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(strip_data_url(&png_base64))
-        .map_err(err)?;
-    std::fs::write(&path, bytes).map_err(err)
+/// The PNG as it is, with a TIFF beside it, when the platform can do that (nothing decoded);
+/// otherwise decoded to RGBA for the clipboard plugin.
+fn put_png_on_clipboard(app: &AppHandle, png: &[u8]) -> anyhow::Result<()> {
+    if crate::platform::current().pasteboard.write_png(png).is_ok() {
+        return Ok(());
+    }
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    let img = image::load_from_memory(png)?.to_rgba8();
+    let (w, h) = img.dimensions();
+    app.clipboard()
+        .write_image(&tauri::image::Image::new(&img.into_raw(), w, h))?;
+    Ok(())
 }
 
-/// Recognize text in an image — on-device via the Vision-framework sidecar (`glyphio-ocr`).
-/// Nothing leaves the machine; OCR runs on demand, never automatically. Takes the editor's
-/// current content pixels (so it reflects crops/redactions) and returns recognized lines
-/// with normalized bounding boxes, for the selectable text overlay.
+#[derive(serde::Deserialize)]
+struct SaveFileArgs {
+    path: String,
+}
+
+/// Write PNG bytes (the body) to a user-chosen path (editor and history Download).
+/// Header: `{ path }`.
 #[tauri::command]
-pub async fn ocr_image(app: AppHandle, png_base64: String) -> CmdResult<serde_json::Value> {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(strip_data_url(&png_base64))
-        .map_err(err)?;
-    let tmp = std::env::temp_dir().join(format!("glyphio-ocr-{}.png", uuid::Uuid::new_v4()));
-    std::fs::write(&tmp, &bytes).map_err(err)?;
-    use tauri_plugin_shell::ShellExt;
-    let output = app
-        .shell()
-        .sidecar("glyphio-ocr")
-        .map_err(err)?
-        .arg(&tmp)
-        .output()
-        .await;
-    let _ = std::fs::remove_file(&tmp);
-    let output = output.map_err(err)?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    let result: serde_json::Value =
-        serde_json::from_slice(&output.stdout).map_err(|e| format!("bad OCR output: {e}"))?;
-    Ok(result)
+pub async fn save_file(request: tauri::ipc::Request<'_>) -> CmdResult<()> {
+    let (bytes, args): (Vec<u8>, SaveFileArgs) = crate::ipc_bytes::read(&request)?;
+    blocking(move || Ok(std::fs::write(&args.path, bytes)?)).await
+}
+
+/// Recognize text in an image, on this machine (`platform::TextRecognizer`). Nothing leaves it;
+/// OCR runs on demand, never automatically. Takes the editor's current content pixels (so it
+/// reflects crops/redactions) and returns recognized lines with normalized bounding boxes, for
+/// the selectable text overlay.
+#[tauri::command]
+pub async fn ocr_image(request: tauri::ipc::Request<'_>) -> CmdResult<serde_json::Value> {
+    let (bytes, _): (Vec<u8>, serde_json::Value) = crate::ipc_bytes::read(&request)?;
+    blocking(move || {
+        let tmp = std::env::temp_dir().join(format!("glyphio-ocr-{}.png", uuid::Uuid::new_v4()));
+        std::fs::write(&tmp, &bytes)?;
+        let lines = crate::platform::current().text.recognize(&tmp);
+        let _ = std::fs::remove_file(&tmp);
+        Ok(serde_json::json!({ "lines": lines? }))
+    })
+    .await
 }
 
 #[tauri::command]
 pub fn delete_capture(state: State<AppState>, id: String) -> CmdResult<()> {
     state.history.delete(&id).map_err(err)
+}
+
+/// The preview's Edit: open the capture in the editor, then put the card away. The editor
+/// opens first so a scratch capture (history off) is never left without a window showing it.
+#[tauri::command]
+pub fn preview_edit(app: AppHandle, id: String) -> CmdResult<()> {
+    crate::windows::open_capture(&app, &id).map_err(err)?;
+    crate::windows::close_preview(&app);
+    Ok(())
+}
+
+/// The preview's Discard: forget the capture and put the card away. What was copied stays on
+/// the clipboard; Discard is about History, not about undoing a paste.
+#[tauri::command]
+pub fn preview_discard(app: AppHandle, state: State<AppState>, id: String) -> CmdResult<()> {
+    crate::windows::close_preview(&app);
+    state.history.delete(&id).map_err(err)
+}
+
+/// The card timed out or was dismissed.
+#[tauri::command]
+pub fn preview_close(app: AppHandle) {
+    crate::windows::close_preview(&app);
 }
 
 /// Close the capture editor after its artifact has been discarded.
@@ -426,23 +561,32 @@ pub fn clear_captures(state: State<AppState>) -> CmdResult<()> {
 // ---- capture ---------------------------------------------------------------
 
 /// Trigger a capture (`visible` | `snip` | `fullWindow` | `scrolling`). Runs the native
-/// capture (or opens the scrolling selection overlay), then the editor with the result.
-/// `silent` overrides the configured delivery for this one capture.
+/// capture (or opens the scrolling selection overlay), then delivers it.
+/// `delivery` (`preview` | `editor` | `silent`) or the older `silent` flag overrides the
+/// configured delivery for this one capture.
 #[tauri::command]
-pub fn trigger_capture(app: AppHandle, mode: String, silent: Option<bool>) -> CmdResult<()> {
-    crate::capture::trigger(&app, &mode, delivery(silent)).map_err(err)
+pub fn trigger_capture(
+    app: AppHandle,
+    mode: String,
+    silent: Option<bool>,
+    delivery: Option<String>,
+) -> CmdResult<()> {
+    let asked = requested_delivery(&app, silent, delivery.as_deref());
+    crate::capture::trigger(&app, &mode, asked).map_err(err)
 }
 
-/// A frontend's `silent` flag as a delivery choice; `None` means "as configured".
-fn delivery(silent: Option<bool>) -> Option<crate::capture::Delivery> {
+/// A frontend's delivery request; `None` means "as configured". A named delivery wins;
+/// `silent: false` means "show me this one", which is the editor when the default is silent.
+fn requested_delivery(
+    app: &AppHandle,
+    silent: Option<bool>,
+    delivery: Option<&str>,
+) -> Option<crate::capture::Delivery> {
     use crate::capture::Delivery;
-    silent.map(|s| {
-        if s {
-            Delivery::Silent
-        } else {
-            Delivery::Editor
-        }
-    })
+    if let Some(named) = delivery.and_then(Delivery::parse) {
+        return Some(named);
+    }
+    silent.map(|s| if s { Delivery::Silent } else { Delivery::shown(app) })
 }
 
 /// The scrolling-capture overlay reports the selected rect (window-logical px == points,
@@ -451,11 +595,12 @@ fn delivery(silent: Option<bool>) -> Option<crate::capture::Delivery> {
 #[tauri::command]
 pub async fn scroll_capture_run(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     x: f64,
     y: f64,
     w: f64,
     h: f64,
-    silent: Option<bool>,
+    delivery: Option<String>,
 ) -> CmdResult<()> {
     let activity = crate::tray::active_capture(&app)
         .ok_or_else(|| "the scrolling capture is no longer active".to_string())?;
@@ -464,14 +609,19 @@ pub async fn scroll_capture_run(
     // Resolving the overlay's origin can fail, and the overlay is the only page that invoked
     // this command: an early `?` return would vanish into it and strand the capture. Every
     // failure from here reports itself.
-    let origin = (|| -> Result<(f64, f64), String> {
-        let win = crate::windows::scroll_overlay(&app).ok_or("selection overlay is gone")?;
-        let pos = win.outer_position().map_err(err)?;
-        let scale = win.scale_factor().map_err(err)?;
-        Ok((pos.x as f64 / scale + x, pos.y as f64 / scale + y))
+    let selected = (|| -> Result<crate::platform::Rect, String> {
+        // One overlay per display: the one that was dragged on is the one calling.
+        let pos = window.outer_position().map_err(err)?;
+        let (px, py) = (f64::from(pos.x), f64::from(pos.y));
+        let scale = window.scale_factor().map_err(err)?;
+        // The page measures in window units; so do global points, unless they are pixels.
+        Ok(match crate::platform::current().windows.display_scale(px, py) {
+            Some(_) => (px + x * scale, py + y * scale, w * scale, h * scale),
+            None => (px / scale + x, py / scale + y, w, h),
+        })
     })();
-    let (gx, gy) = match origin {
-        Ok(origin) => origin,
+    let rect = match selected {
+        Ok(rect) => rect,
         Err(e) => {
             log::error!("capture (scrolling) failed: {e}");
             crate::windows::close_scroll_overlay(&app);
@@ -486,11 +636,14 @@ pub async fn scroll_capture_run(
     // Everything from here on has to report itself. The page that invoked this command is the
     // selection overlay, and it was closed four lines ago — a returned `Err` resolves into a
     // dead webview, so a capture that failed simply looked like a capture that never happened.
-    let outcome = match crate::capture::run_scrolling(&app, (gx, gy, w, h)).await {
+    let outcome = match crate::capture::run_scrolling(&app, rect, None, crate::capture::ScrollTarget::Region).await {
         Ok(scrolled) => {
             crate::capture::note_scroll_end(&app, scrolled.reason);
             let shot = scrolled.shot;
-            let delivery = crate::capture::Delivery::resolve_for(&app, delivery(silent));
+            let delivery = crate::capture::Delivery::resolve_for(
+                &app,
+                requested_delivery(&app, None, delivery.as_deref()),
+            );
             crate::capture::finish(
                 &app,
                 shot,
@@ -508,6 +661,16 @@ pub async fn scroll_capture_run(
         }
     }
     Ok(())
+}
+
+/// An overlay lost focus. Moving to another display's overlay does that too, so the selection is
+/// only over when none of them has it.
+#[tauri::command]
+pub async fn scroll_overlay_blurred(app: AppHandle) {
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    if !crate::windows::scroll_overlay_focused(&app) {
+        scroll_capture_cancel(app);
+    }
 }
 
 #[tauri::command]
@@ -611,7 +774,7 @@ pub async fn palette_capture(app: AppHandle, mode: String, silent: Option<bool>)
     crate::platform::current().shell.hide_app(&app);
     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     // Queues the request for the capture worker; nothing slow runs here.
-    if let Err(e) = crate::capture::trigger(&app, &mode, delivery(silent)) {
+    if let Err(e) = crate::capture::trigger(&app, &mode, requested_delivery(&app, silent, None)) {
         log::error!("palette capture ({mode}) failed: {e}");
     }
     Ok(())
@@ -764,7 +927,9 @@ pub async fn clipboard_use(app: AppHandle, id: String, paste: bool) -> CmdResult
         .get(&id)
         .map_err(err)?
         .ok_or_else(|| "that clipboard entry is gone".to_string())?;
-    crate::clipboard::put_back(&app, &entry).map_err(err)?;
+    // An image entry is decoded from disk: blocking work, kept off the async workers.
+    let handle = app.clone();
+    blocking(move || crate::clipboard::put_back(&handle, &entry)).await?;
 
     if let Some(win) = app.get_webview_window("palette") {
         let _ = win.destroy();
@@ -913,10 +1078,6 @@ pub async fn install_update(app: AppHandle) -> CmdResult<()> {
     crate::updates::install(&app)
         .await
         .map_err(|e| format!("{e:#}"))
-}
-
-fn strip_data_url(s: &str) -> &str {
-    s.split_once(",").map_or(s, |(_, rest)| rest)
 }
 
 pub(crate) fn open_permission_settings(app: &AppHandle, kind: crate::platform::PermissionKind) -> CmdResult<()> {

@@ -4,14 +4,14 @@
 // only draws them and talks to the native permission model.
 
 import { PERMISSION_KIND, grantPresentation } from '../settings/permissions.mjs';
-import { IS_MAC } from '../shared/shortcuts.js';
-import { acceleratorFromKeyboardEvent, validateAccelerator } from '../settings/shortcut-recorder.mjs';
+import { OS, words } from '../shared/platform.mjs';
+import { acceleratorFromKeyboardEvent, setKeyboardLayout, validateAccelerator } from '../settings/shortcut-recorder.mjs';
 import {
   STEP, TRY_IT, advanceIfGranted, announcement, canContinue, initialStep, kindOfStep, loginItemCopy,
   installNotice, nextStep, progressLabel, reduceTryIt, shortcutRows, skipStep, stepsFor, teamAction,
 } from './steps.mjs';
 
-const platform = IS_MAC ? 'macos' : 'windows';
+const platform = OS;
 const STEPS = stepsFor(platform);
 const loginCopy = loginItemCopy(platform);
 
@@ -43,6 +43,7 @@ const state = {
   skipped: [],
   grants: { [PERMISSION_KIND.ACCESSIBILITY]: null, [PERMISSION_KIND.SCREEN_RECORDING]: null },
   install: null, // native install status: disk image, translocation, other copies
+  portable: false, // a portable copy has no login item to offer
 };
 
 const $ = (id) => document.getElementById(id);
@@ -124,9 +125,11 @@ function render() {
       <p class="tryit" data-phase="${state.tryIt}">${state.tryIt === TRY_IT.DONE
         ? '✓ That worked — your capture was delivered.'
         : `Try it: press <kbd>${snip.keys}</kbd> and drag over something.`}</p>
-      <label class="switch"><input type="checkbox" id="login" ${state.loginItem ? 'checked' : ''}>
+      ${state.portable
+        ? '<p class="note">This is a portable copy, so it won’t open at login. Its data stays in the “Glyphio Data” folder beside it.</p>'
+        : `<label class="switch"><input type="checkbox" id="login" ${state.loginItem ? 'checked' : ''}>
         <span>Launch Glyphio at login</span></label>
-      <p class="note">${loginCopy.explanation}</p>`;
+      <p class="note">${loginCopy.explanation}</p>`}`;
   } else {
     const left = state.skipped.length;
     const cards = [
@@ -144,7 +147,7 @@ function render() {
         <button type="button" class="primary" data-action="invite">Continue</button></div>` : ''}
       <div class="row finish">
         <button type="button" class="primary" data-action="open">Open Glyphio</button>
-        <button type="button" class="ghost" data-action="menubar">Keep in menu bar</button>
+        <button type="button" class="ghost" data-action="menubar">Keep in ${words().tray}</button>
       </div>`;
   }
   const isPermission = kind !== null;
@@ -262,7 +265,7 @@ async function chooseTeam(choice) {
 }
 
 $('continue').addEventListener('click', async () => {
-  if (state.step === STEP.SHORTCUTS) {
+  if (state.step === STEP.SHORTCUTS && !state.portable) {
     // The login item is registered here, once the user has seen what it does and chosen.
     try {
       const note = await invoke('onboarding_set_login_item', { want: state.loginItem });
@@ -280,6 +283,8 @@ $('skip').addEventListener('click', () => {
 });
 
 async function init() {
+  // Name shortcut keys as the active keyboard layout does (AZERTY's A is the US Q position).
+  setKeyboardLayout(await invoke('keyboard_layout').catch(() => null));
   const persisted = await invoke('onboarding_state');
   state.skipped = persisted.skipped;
   if (platform === 'macos') {
@@ -300,6 +305,7 @@ async function init() {
   }
   state.settings = await invoke('get_settings');
   state.shortcutStatus = await invoke('shortcut_status');
+  state.portable = Boolean((await invoke('app_mode').catch(() => null))?.portable);
   if (platform === 'macos') state.install = await invoke('install_status').catch(() => null);
   await listen('capture-delivered', () => {
     const before = state.tryIt;

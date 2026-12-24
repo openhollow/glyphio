@@ -18,6 +18,8 @@
 //! full port plan, including the one piece with no Windows equivalent (macOS gives us its
 //! interactive window picker for free; Windows has nothing like it).
 
+pub mod banner;
+pub mod browsers;
 pub mod delivery;
 pub mod diag;
 pub mod lifecycle;
@@ -105,6 +107,11 @@ pub struct PendingCapture {
     /// Straight to the clipboard and history, no editor — the window running this page is
     /// invisible and closes itself when it's done.
     pub silent: bool,
+    /// The row the capture was already saved as natively, before any window opened. The page
+    /// loads the image from `file_path` and never saves it again. Empty on the legacy path,
+    /// where `png_data_url` carries the pixels instead.
+    pub history_id: String,
+    pub file_path: String,
 }
 
 /// Whether any banner line needs the browser asked about the page.
@@ -124,6 +131,8 @@ pub(crate) fn wants_browser_details(app: &AppHandle) -> bool {
 /// means "however the user has it configured".
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Delivery {
+    /// Copy it, then show a small preview with Edit and Discard over whatever is on screen.
+    Preview,
     /// Open the editor, where the capture can be annotated before it goes anywhere.
     Editor,
     /// Straight to the clipboard and history, no window.
@@ -138,23 +147,62 @@ impl Delivery {
     }
 
     fn resolve(app: &AppHandle, asked: Option<Delivery>) -> Delivery {
-        asked.unwrap_or_else(|| {
-            if app
-                .state::<AppState>()
-                .settings
-                .lock()
-                .unwrap()
-                .silent_capture
-            {
-                Delivery::Silent
-            } else {
-                Delivery::Editor
-            }
-        })
+        asked.unwrap_or_else(|| Self::configured(app))
+    }
+
+    /// The user's setting.
+    pub fn configured(app: &AppHandle) -> Delivery {
+        let setting = app.state::<AppState>().settings.lock().unwrap().capture_delivery;
+        Self::from(setting)
+    }
+
+    /// "Show me this one": the configured surface, or the editor when the default shows
+    /// nothing. The palette's plain Enter, as opposed to its straight-to-clipboard ⌘Enter.
+    pub fn shown(app: &AppHandle) -> Delivery {
+        match Self::configured(app) {
+            Delivery::Silent => Delivery::Editor,
+            other => other,
+        }
     }
 
     pub fn is_silent(self) -> bool {
         self == Delivery::Silent
+    }
+
+    /// Whether the editor page receives this capture. The other two are copied natively and
+    /// never hand the pending capture to a page.
+    pub fn is_editor(self) -> bool {
+        self == Delivery::Editor
+    }
+
+    /// The query value the scrolling overlay carries and hands back.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Delivery::Preview => "preview",
+            Delivery::Editor => "editor",
+            Delivery::Silent => "silent",
+        }
+    }
+
+    /// Parse [`Delivery::as_str`]; anything else is `None`, i.e. "as configured".
+    pub fn parse(value: &str) -> Option<Delivery> {
+        match value {
+            "preview" => Some(Delivery::Preview),
+            "editor" => Some(Delivery::Editor),
+            "silent" => Some(Delivery::Silent),
+            _ => None,
+        }
+    }
+}
+
+impl From<crate::settings::CaptureDelivery> for Delivery {
+    fn from(setting: crate::settings::CaptureDelivery) -> Self {
+        use crate::settings::CaptureDelivery as C;
+        match setting {
+            C::Preview => Delivery::Preview,
+            C::Editor => Delivery::Editor,
+            C::Silent => Delivery::Silent,
+        }
     }
 }
 
@@ -167,13 +215,28 @@ impl Delivery {
 /// here, once, so a capture that takes a while can't change its mind halfway through.
 pub fn trigger(app: &AppHandle, mode: &str, delivery: Option<Delivery>) -> anyhow::Result<()> {
     let mode = CaptureMode::try_from(mode).map_err(anyhow::Error::msg)?;
-    trigger_mode(app, mode, delivery)
+    trigger_mode(app, mode, delivery, false)
+}
+
+/// The front window with everything in it, for the browser extension's Full window: asked for by
+/// name there, so the setting that trims a browser window to its page does not apply.
+pub(crate) fn trigger_whole_window(app: &AppHandle, delivery: Option<Delivery>) -> anyhow::Result<()> {
+    trigger_mode(app, CaptureMode::FrontWindow, delivery, true)
+}
+
+/// Begin a capture whose pixels come from elsewhere (the browser extension). The caller ends it
+/// with [`finish`] or `tray::capture_failed`.
+pub(crate) fn begin_delivered(app: &AppHandle, mode: CaptureMode) -> anyhow::Result<lifecycle::CaptureToken> {
+    let activity = crate::tray::capture_started(app, mode)?;
+    trace::begin(mode);
+    Ok(activity)
 }
 
 fn trigger_mode(
     app: &AppHandle,
     mode: CaptureMode,
     delivery: Option<Delivery>,
+    whole_window: bool,
 ) -> anyhow::Result<()> {
     // This is deliberately before any picker, browser-tree lookup, or pixel work: a global
     // shortcut must visibly acknowledge that it fired before capture can become slow.
@@ -187,6 +250,7 @@ fn trigger_mode(
         mode,
         delivery,
         activity,
+        whole_window,
     };
     worker(app).submit(request).map_err(|e| {
         let e = anyhow::Error::from(e);
@@ -201,6 +265,8 @@ pub struct CaptureRequest {
     mode: CaptureMode,
     delivery: Delivery,
     activity: lifecycle::CaptureToken,
+    /// Keep a browser's tabs and toolbar whatever the setting says.
+    whole_window: bool,
 }
 
 /// The capture worker, started on first use. It holds an `AppHandle` for the rest of the run.
@@ -219,13 +285,14 @@ fn run_request(app: &AppHandle, request: CaptureRequest) {
         mode,
         delivery,
         activity,
+        whole_window,
     } = request;
     let context = match mode {
         CaptureMode::Scrolling => "scrolling capture selection".to_string(),
         CaptureMode::PageOnly | CaptureMode::ScrollingPage => "page capture".to_string(),
         _ => format!("capture ({})", mode.as_str()),
     };
-    if let Err(e) = capture_request(app, mode, delivery, activity) {
+    if let Err(e) = capture_request(app, mode, delivery, activity, whole_window) {
         report_failure_for(app, activity, &context, &e);
     }
 }
@@ -235,6 +302,7 @@ fn capture_request(
     mode: CaptureMode,
     delivery: Delivery,
     activity: lifecycle::CaptureToken,
+    whole_window: bool,
 ) -> anyhow::Result<()> {
     if mode == CaptureMode::Scrolling {
         // The region is dragged first; the overlay carries the decision back with the rect.
@@ -243,16 +311,31 @@ fn capture_request(
             crate::windows::open_scroll_overlay(&app2, delivery)
         });
     }
-    let shot = if matches!(mode, CaptureMode::PageOnly | CaptureMode::ScrollingPage) {
+    let from_extension = match mode {
+        CaptureMode::ScrollingPage => ask_extension(app, "full")?,
+        _ => None,
+    };
+    let shot = if let Some(shot) = from_extension {
+        shot
+    } else if matches!(mode, CaptureMode::PageOnly | CaptureMode::ScrollingPage) {
         // Both walk the AX tree (possible Chromium opt-in retry) and, for scrollingPage,
         // scroll + settle per frame. That is exactly why this runs on the worker.
-        match page_target(mode, wants_browser_details(app))? {
+        let target = match page_target(mode, wants_browser_details(app)) {
+            // The page could not be measured from outside; the browser itself can show it.
+            Err(e) if mode == CaptureMode::PageOnly => match ask_extension(app, "visible")? {
+                Some(shot) => PageTarget::Done(shot),
+                None => return Err(e),
+            },
+            other => other?,
+        };
+        match target {
             PageTarget::Scroll {
                 rect,
                 title,
                 browser,
+                page,
             } => {
-                let outcome = tauri::async_runtime::block_on(run_scrolling(app, rect))?;
+                let outcome = tauri::async_runtime::block_on(run_scrolling(app, rect, page, ScrollTarget::Page))?;
                 note_scroll_end(app, outcome.reason);
                 let mut shot = outcome.shot;
                 shot.title = title;
@@ -262,7 +345,8 @@ fn capture_request(
             PageTarget::Done(shot) => shot,
         }
     } else {
-        acquire(mode, wants_browser_details(app))?
+        let page_only = !whole_window && app.state::<AppState>().settings.lock().unwrap().browser_page_only;
+        acquire(app, mode, wants_browser_details(app), page_only)?
     };
     trace::mark(trace::Stage::Acquire);
     finish(app, shot, mode, delivery, activity)
@@ -303,6 +387,8 @@ enum PageTarget {
         rect: (f64, f64, f64, f64),
         title: String,
         browser: BrowserMeta,
+        /// The browser showing the page, which may let the capture scroll it from inside.
+        page: Option<(i32, String)>,
     },
 }
 
@@ -316,7 +402,7 @@ enum PageTarget {
 fn page_target(mode: CaptureMode, with_browser_details: bool) -> anyhow::Result<PageTarget> {
     let win = platform::current().windows.frontmost_window()?;
     let geometry = if platform::current().permissions.accessibility_trusted() {
-        platform::current().inspector.page_geometry(win.pid, PAGE_TREE_BUDGET)
+        platform::current().inspector.page_geometry(win.pid, None, PAGE_TREE_BUDGET)
     } else {
         None
     };
@@ -361,6 +447,7 @@ fn page_target(mode: CaptureMode, with_browser_details: bool) -> anyhow::Result<
                 }
             })?;
         let (img, dpr) = platform::current().capturer.rect_image(x, y, w, h)?;
+        let dpr = platform::current().windows.display_scale(x + w / 2.0, y + h / 2.0).unwrap_or(dpr);
         let (width, height) = img.dimensions();
         return Ok(PageTarget::Done(Shot {
             rgba: img.into_raw(),
@@ -379,59 +466,92 @@ fn page_target(mode: CaptureMode, with_browser_details: bool) -> anyhow::Result<
         Some(g) => g.web_visible.unwrap_or(g.window),
         None => (win.x, win.y, win.w, win.h),
     };
+    // Page-assisted scrolling only when the region is the page's own viewport: the script
+    // scrolls whatever is under the middle of the viewport, which is only what the user is
+    // photographing when the region is that viewport.
+    let page = geometry.as_ref().and_then(|g| g.web_visible).map(|_| (win.pid, win.app_name.clone()));
     Ok(PageTarget::Scroll {
         rect,
         title: win.title,
         browser,
+        page,
     })
+}
+
+/// Ask the extension of the browser in front for its page. `None` when that browser has no
+/// extension connected or it could not start, so Glyphio's own capture goes ahead.
+fn ask_extension(app: &AppHandle, what: &str) -> anyhow::Result<Option<Shot>> {
+    let state = app.state::<AppState>();
+    if state.extension.live() == 0 {
+        return Ok(None);
+    }
+    let Ok(win) = platform::current().windows.frontmost_window() else { return Ok(None) };
+    let session = if what == "full" { Some(ScrollingSession::begin(app)?) } else { None };
+    let page = state.extension.ask(win.pid, what, || session.is_some() && scroll::stopping());
+    drop(session);
+    let Some(page) = page.transpose()? else { return Ok(None) };
+    note_scroll_end(app, page.reason);
+    let mut shot = page.shot;
+    shot.title = win.title;
+    if wants_browser_details(app) {
+        // The browser window also knows the profile, which the page does not.
+        shot.browser.profile = platform::current().inspector.browser_meta(win.pid, &win.app_name).profile;
+    }
+    Ok(Some(shot))
 }
 
 /// One scrolling capture at a time. Two would fight over the pointer, and the second one's
 /// start would clear the first one's stop flag — so a second hotkey press says so instead.
 static SCROLLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// What a scrolling capture was pointed at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScrollTarget {
+    /// The frontmost window or page, found by Glyphio.
+    Page,
+    /// A region the user dragged.
+    Region,
+}
+
 /// Run a scrolling capture. Escape is borrowed for its duration so it can finish early while
 /// retaining every frame already captured.
 pub(crate) async fn run_scrolling(
     app: &AppHandle,
     rect: (f64, f64, f64, f64),
+    page: Option<(i32, String)>,
+    target: ScrollTarget,
 ) -> anyhow::Result<scroll::Outcome> {
-    use std::sync::atomic::Ordering;
     // Both checks happen before the capture starts.
     scroll::require_accessibility()?;
-    if SCROLLING.swap(true, Ordering::SeqCst) {
-        return Err(AlreadyScrolling.into());
-    }
-    // From here, the running flag and borrowed Escape are restored by this guard on every exit,
-    // including a panic. Leaking the Escape registration would swallow it in every application.
-    let _session = ScrollingSession(app.clone());
-
-    // A capture must not bring Glyphio forward, and the activation policy is half of that: the
-    // region-drag path closes its selection overlay just before this, which re-derives the
-    // policy and promotes us back to a regular app a beat before the first frame. Held for the
-    // length of the capture so both scrolling paths agree, and given back by the guard.
-    crate::windows::hold_agent_policy(app);
-
-    // Before Escape is armed, not inside the capture: a press landing between arming and the
-    // clear would be wiped by it, and the capture would run on as though the key had missed.
-    scroll::clear_stop();
-
-    crate::shortcuts::arm_stop_key(app);
+    let _session = ScrollingSession::begin(app)?;
 
     let beat = app.clone();
     let shown = app.clone();
-    let max_height_pt =
-        f64::from(app.state::<AppState>().settings.lock().unwrap().scroll_max_height_pt.max(1));
+    let whole_page = target == ScrollTarget::Page;
+    // Where global points are pixels, frames say one pixel per point; the banner and the height
+    // limit still go by the size things are drawn at.
+    let drawn_at = platform::current().windows.display_scale(rect.0 + rect.2 / 2.0, rect.1 + rect.3 / 2.0);
+    let (max_height_pt, find_scroller, from_top) = {
+        let state = app.state::<AppState>();
+        let s = state.settings.lock().unwrap();
+        (
+            f64::from(s.scroll_max_height_pt.max(1)) * drawn_at.unwrap_or(1.0),
+            whole_page && !s.legacy_scroll_target,
+            whole_page && s.scroll_from_top,
+        )
+    };
     let out = tauri::async_runtime::spawn_blocking(move || {
         scroll::capture(
-            scroll::Job { rect, max_height_pt },
+            scroll::Job { rect, max_height_pt, page, find_scroller, from_top },
             || crate::tray::capture_heartbeat(&beat),
             |text| crate::tray::capture_progress(&shown, text),
         )
     })
     .await;
 
-    out.map_err(|e| anyhow!("scrolling capture task failed: {e}"))?
+    let mut scrolled = out.map_err(|e| anyhow!("scrolling capture task failed: {e}"))??;
+    scrolled.shot.dpr = drawn_at.unwrap_or(scrolled.shot.dpr);
+    Ok(scrolled)
 }
 
 /// Tell the user when a scrolling capture ended before the end of the page.
@@ -462,7 +582,32 @@ impl std::fmt::Display for AlreadyScrolling {
 impl std::error::Error for AlreadyScrolling {}
 
 /// Everything a running scrolling capture has to give back, released by dropping it.
-struct ScrollingSession(AppHandle);
+pub(crate) struct ScrollingSession(AppHandle);
+
+impl ScrollingSession {
+    pub(crate) fn begin(app: &AppHandle) -> anyhow::Result<Self> {
+        if SCROLLING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err(AlreadyScrolling.into());
+        }
+        // From here, the running flag and borrowed Escape are restored by this guard on every
+        // exit, including a panic. Leaking the Escape registration would swallow it in every
+        // application.
+        let session = Self(app.clone());
+
+        // A capture must not bring Glyphio forward, and the activation policy is half of that:
+        // the region-drag path closes its selection overlay just before this, which re-derives
+        // the policy and promotes us back to a regular app a beat before the first frame. Held
+        // for the length of the capture so both scrolling paths agree, and given back by the guard.
+        crate::windows::hold_agent_policy(app);
+
+        // Before Escape is armed, not inside the capture: a press landing between arming and the
+        // clear would be wiped by it, and the capture would run on as though the key had missed.
+        scroll::clear_stop();
+
+        crate::shortcuts::arm_stop_key(app);
+        Ok(session)
+    }
+}
 
 impl Drop for ScrollingSession {
     fn drop(&mut self) {
@@ -548,26 +693,68 @@ pub fn finish(
         None => encode_png(&shot)?,
     };
     trace::mark(trace::Stage::Encode);
-    let data_url = format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(&png)
-    );
+    let captured_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let legacy = app.state::<AppState>().settings.lock().unwrap().legacy_delivery;
+    // The preview shows a capture the native path already saved and copied; the legacy page
+    // does both itself, so there it falls back to the editor.
+    let delivery = if legacy && delivery == Delivery::Preview {
+        Delivery::Editor
+    } else {
+        delivery
+    };
     let silent = delivery.is_silent();
+    let mut native_row = None;
+    let (data_url, history_id, file_path) = if legacy {
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        );
+        (data_url, String::new(), String::new())
+    } else {
+        let row = persist_native(app, &shot, mode, &captured_at, &png)?;
+        let ids = (String::new(), row.id.clone(), row.full_path.clone());
+        native_row = Some(row);
+        ids
+    };
     let pending = PendingCapture {
         png_data_url: data_url,
         width: shot.width,
         height: shot.height,
         dpr: shot.dpr,
         mode: mode.as_str().to_string(),
-        title: shot.title,
-        page_title: shot.browser.page_title,
-        page_url: shot.browser.url,
-        profile: shot.browser.profile,
-        captured_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        title: shot.title.clone(),
+        page_title: shot.browser.page_title.clone(),
+        page_url: shot.browser.url.clone(),
+        profile: shot.browser.profile.clone(),
+        captured_at,
         silent,
+        history_id,
+        file_path,
     };
+    let pageless = !delivery.is_editor();
     let session_id =
-        crate::tray::capture_completed(app, activity, DeliveryRoute::from_silent(silent), pending)?;
+        crate::tray::capture_completed(app, activity, DeliveryRoute::from_silent(pageless), pending)?;
+    // Silent and preview captures on the native path need no editor page: banner, clipboard
+    // and the menu-bar outcome are all done here, and the preview only shows the result.
+    if let (true, Some(row)) = (pageless, native_row) {
+        let copied = copy_with_banner(app, &shot, &png, &row);
+        let error = copied.err().map(|e| format!("Clipboard copy failed: {e:#}"));
+        if let Some(e) = &error {
+            log::warn!("{e}");
+        }
+        if delivery == Delivery::Preview {
+            let (app2, id, failed) = (app.clone(), row.id.clone(), error.clone());
+            if let Err(e) = on_main(app, move || {
+                crate::windows::open_preview(&app2, &id, failed.as_deref())
+            }) {
+                log::warn!("could not show the capture preview: {e:#}");
+            }
+        }
+        trace::mark(trace::Stage::Present);
+        trace::finish();
+        crate::tray::capture_delivery_finished(app, session_id.as_str(), true, Some(row.id), error);
+        return Ok(());
+    }
     // Only the window needs the main thread; the encoding above does not.
     let app = app.clone();
     let handed_off = on_main(&app.clone(), move || {
@@ -582,6 +769,183 @@ pub fn finish(
     handed_off
 }
 
+/// Save the capture before anything else can go wrong: a history row (or a scratch row when
+/// history is off), its PNG and a thumbnail, all written here rather than by the editor page.
+/// Whatever happens to the page afterwards, the capture is on disk.
+fn persist_native(
+    app: &AppHandle,
+    shot: &Shot,
+    mode: CaptureMode,
+    captured_at: &str,
+    png: &[u8],
+) -> anyhow::Result<crate::history::CaptureMeta> {
+    let state = app.state::<AppState>();
+    let (keep, max_count, max_bytes) = {
+        let s = state.settings.lock().unwrap();
+        let keep = if s.history_enabled {
+            crate::history::Keep::History
+        } else {
+            crate::history::Keep::Scratch
+        };
+        (keep, s.history_max_count, s.history_max_bytes)
+    };
+    let thumb = thumbnail_png(shot, png, THUMB_WIDTH)?;
+    let row = state.history.persist(
+        new_capture(shot, mode, captured_at),
+        png,
+        &thumb,
+        keep,
+        max_count,
+        max_bytes,
+    )?;
+    trace::mark(trace::Stage::Persist);
+    // A new capture replaces whatever scratch capture an earlier editor left behind.
+    if keep == crate::history::Keep::Scratch {
+        let _ = state.history.purge_scratch(Some(&row.id));
+    }
+    Ok(row)
+}
+
+/// Put the capture on the clipboard as the editor would have: with the banner the settings ask
+/// for, drawn natively. With no banner the stored PNG is copied as it is, with no re-encode.
+pub(crate) fn copy_with_banner(
+    app: &AppHandle,
+    shot: &Shot,
+    png: &[u8],
+    row: &crate::history::CaptureMeta,
+) -> anyhow::Result<()> {
+    let style = banner::Style::from(&*app.state::<AppState>().settings.lock().unwrap());
+    let png = banner_png(&style, row, shot, png, &*platform::current().dates)?;
+    platform::current().pasteboard.write_png(&png)
+}
+
+/// The capture as it is copied: the stored PNG, with the banner strip above it when there is one.
+pub(crate) fn banner_png(
+    style: &banner::Style,
+    row: &crate::history::CaptureMeta,
+    shot: &Shot,
+    png: &[u8],
+    dates: &dyn platform::LocaleDates,
+) -> anyhow::Result<Vec<u8>> {
+    let meta = banner::Meta::from_row(row);
+    let strip = if row.banner_enabled {
+        banner::render_strip(style, &meta, &row.note, shot.width, dates)
+    } else {
+        None
+    };
+    let Some(strip) = strip else {
+        return Ok(png.to_vec());
+    };
+    let content = if shot.rgba.len() as u64 == u64::from(shot.width) * u64::from(shot.height) * 4 && !shot.rgba.is_empty() {
+        image::RgbaImage::from_raw(shot.width, shot.height, shot.rgba.clone())
+            .ok_or_else(|| anyhow!("capture buffer size mismatch"))?
+    } else {
+        image::load_from_memory(png)?.to_rgba8()
+    };
+    let out = banner::composite(Some(&strip), &content);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    out.write_to(&mut bytes, image::ImageFormat::Png)?;
+    Ok(bytes.into_inner())
+}
+
+/// A stored capture as it is copied or exported from History: its PNG, with the banner strip
+/// above it when the row has the banner on. Legacy rows already carry theirs in the pixels.
+pub(crate) fn stored_png_with_banner(
+    style: &banner::Style,
+    row: &crate::history::CaptureMeta,
+    png: &[u8],
+    dates: &dyn platform::LocaleDates,
+) -> anyhow::Result<Vec<u8>> {
+    if row.banner_baked || !row.banner_enabled {
+        return Ok(png.to_vec());
+    }
+    let content = image::load_from_memory(png)?.to_rgba8();
+    let meta = banner::Meta::from_row(row);
+    let Some(strip) = banner::render_strip(style, &meta, &row.note, content.width(), dates) else {
+        return Ok(png.to_vec());
+    };
+    let out = banner::composite(Some(&strip), &content);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    out.write_to(&mut bytes, image::ImageFormat::Png)?;
+    Ok(bytes.into_inner())
+}
+
+/// [`stored_png_with_banner`] for one row by id, with the user's banner settings.
+pub(crate) fn export_stored(app: &AppHandle, id: &str) -> anyhow::Result<Vec<u8>> {
+    let state = app.state::<AppState>();
+    let row = state
+        .history
+        .get(id)?
+        .ok_or_else(|| anyhow!("This capture is no longer in History."))?;
+    let png = std::fs::read(&row.full_path)?;
+    let style = banner::Style::from(&*state.settings.lock().unwrap());
+    stored_png_with_banner(&style, &row, &png, &*platform::current().dates)
+}
+
+/// The history row for a capture as it was taken: no note yet, banner on.
+pub(crate) fn new_capture(shot: &Shot, mode: CaptureMode, captured_at: &str) -> crate::history::NewCapture {
+    crate::history::NewCapture {
+        captured_at: captured_at.to_string(),
+        url: shot.title.clone(),
+        title: shot.title.clone(),
+        page_title: shot.browser.page_title.clone(),
+        page_url: shot.browser.url.clone(),
+        profile: shot.browser.profile.clone(),
+        mode: mode.as_str().to_string(),
+        image_width_px: i64::from(shot.width),
+        image_height_px: i64::from(shot.height),
+        dpr: shot.dpr,
+        note: String::new(),
+        banner_enabled: true,
+    }
+}
+
+/// Width of a history thumbnail, as the history view lays them out.
+pub const THUMB_WIDTH: u32 = 320;
+
+/// A `width`-wide PNG thumbnail (aspect kept; never upscaled) from the capture's pixels, or
+/// from its PNG when it arrived already encoded. The pixels are borrowed, not copied.
+pub fn thumbnail_png(shot: &Shot, png: &[u8], width: u32) -> anyhow::Result<Vec<u8>> {
+    let expected = u64::from(shot.width) * u64::from(shot.height) * 4;
+    if shot.rgba.is_empty() || shot.rgba.len() as u64 != expected {
+        return thumbnail_from_png(png, width);
+    }
+    let view = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(
+        shot.width,
+        shot.height,
+        shot.rgba.as_slice(),
+    )
+    .ok_or_else(|| anyhow::anyhow!("capture buffer size mismatch"))?;
+    encode_thumb(&view, width)
+}
+
+/// A thumbnail from encoded PNG bytes, for a capture the editor saved or edited.
+pub fn thumbnail_from_png(png: &[u8], width: u32) -> anyhow::Result<Vec<u8>> {
+    let full = image::load_from_memory(png)?.to_rgba8();
+    encode_thumb(&full, width)
+}
+
+fn encode_thumb<I>(full: &I, width: u32) -> anyhow::Result<Vec<u8>>
+where
+    I: image::GenericImageView<Pixel = image::Rgba<u8>>,
+{
+    let (w, h) = full.dimensions();
+    let (tw, th) = thumb_size(w, h, width);
+    let thumb = image::imageops::resize(full, tw, th, image::imageops::FilterType::Triangle);
+    let mut out = std::io::Cursor::new(Vec::new());
+    thumb.write_to(&mut out, image::ImageFormat::Png)?;
+    Ok(out.into_inner())
+}
+
+/// Thumbnail dimensions: `width` wide with the aspect kept, never larger than the original.
+pub fn thumb_size(w: u32, h: u32, width: u32) -> (u32, u32) {
+    if w <= width || w == 0 {
+        return (w.max(1), h.max(1));
+    }
+    let th = ((u64::from(h) * u64::from(width)) / u64::from(w)).max(1) as u32;
+    (width, th)
+}
+
 pub fn encode_png(shot: &Shot) -> anyhow::Result<Vec<u8>> {
     if let Some(png) = &shot.png {
         return Ok(png.clone());
@@ -593,13 +957,43 @@ pub fn encode_png(shot: &Shot) -> anyhow::Result<Vec<u8>> {
     Ok(out.into_inner())
 }
 
-/// Pixels for the four single-shot modes, through the platform.
-fn acquire(mode: CaptureMode, with_browser_details: bool) -> anyhow::Result<Shot> {
+/// Pixels for the four single-shot modes, through the platform. With `page_only`, a window
+/// capture of a browser is its page alone; if the page can't be found the whole window is kept
+/// and the menu bar says so.
+fn acquire(app: &AppHandle, mode: CaptureMode, with_browser_details: bool, page_only: bool) -> anyhow::Result<Shot> {
     let p = platform::current();
+    let whole = |why: &str| {
+        log::info!("browser window captured whole: {why}");
+        crate::tray::capture_result_note(app, "The page could not be found, so the whole window was captured".into());
+    };
     match mode {
-        CaptureMode::FullWindow => p.picker.pick(PickKind::Window),
+        CaptureMode::FullWindow => {
+            let shot = p.picker.pick(PickKind::Window)?;
+            let picked = if page_only { p.windows.window_under_cursor() } else { None };
+            let Some(win) = picked.filter(|w| browsers::is_browser(&w.app_name)) else { return Ok(shot) };
+            let frame = (win.x, win.y, win.w, win.h);
+            let page = p
+                .inspector
+                .page_geometry(win.pid, Some(frame), PAGE_TREE_BUDGET)
+                .and_then(|g| g.web_visible)
+                .and_then(|page| browsers::crop_to_page(&shot, frame, page));
+            Ok(page.unwrap_or_else(|| {
+                whole("no page in the picked window");
+                shot
+            }))
+        }
         CaptureMode::Snip => p.picker.pick(PickKind::Region),
-        CaptureMode::FrontWindow => p.capturer.front_window(with_browser_details),
+        CaptureMode::FrontWindow => {
+            let front = if page_only { p.windows.frontmost_window().ok() } else { None };
+            if front.is_some_and(|w| browsers::is_browser(&w.app_name)) {
+                match page_target(CaptureMode::PageOnly, with_browser_details) {
+                    Ok(PageTarget::Done(shot)) => return Ok(shot),
+                    Ok(PageTarget::Scroll { .. }) => {}
+                    Err(e) => whole(&format!("{e:#}")),
+                }
+            }
+            p.capturer.front_window(with_browser_details)
+        }
         _ => p.capturer.visible(), // Visible
     }
 }
@@ -613,3 +1007,81 @@ pub fn bench_capture(mode: &str) -> anyhow::Result<Shot> {
         _ => p.capturer.visible(),
     }
 }
+
+#[cfg(test)]
+mod native_delivery_tests {
+    use super::*;
+
+    fn shot(w: u32, h: u32) -> Shot {
+        Shot {
+            rgba: vec![200; (w * h * 4) as usize],
+            png: None,
+            width: w,
+            height: h,
+            dpr: 2.0,
+            title: "Window".into(),
+            browser: BrowserMeta { page_title: "Page".into(), url: "https://example.com".into(), profile: String::new() },
+        }
+    }
+
+    #[test]
+    fn thumbnails_keep_the_aspect_and_never_upscale() {
+        assert_eq!(thumb_size(5120, 2880, 320), (320, 180));
+        assert_eq!(thumb_size(200, 100, 320), (200, 100));
+        assert_eq!(thumb_size(10_000, 1, 320), (320, 1));
+    }
+
+    #[test]
+    fn a_thumbnail_comes_from_pixels_or_from_an_already_encoded_capture() {
+        let s = shot(640, 100);
+        let png = encode_png(&s).unwrap();
+        let from_pixels = image::load_from_memory(&thumbnail_png(&s, &png, 320).unwrap()).unwrap();
+        assert_eq!((from_pixels.width(), from_pixels.height()), (320, 50));
+
+        let encoded = Shot { rgba: Vec::new(), png: Some(png.clone()), ..shot(640, 100) };
+        let from_png = image::load_from_memory(&thumbnail_png(&encoded, &png, 320).unwrap()).unwrap();
+        assert_eq!((from_png.width(), from_png.height()), (320, 50));
+    }
+
+    #[test]
+    fn a_silent_capture_is_copied_with_its_banner_or_as_stored() {
+        let s = shot(40, 10);
+        let png = encode_png(&s).unwrap();
+        let mut row = crate::history::CaptureMeta {
+            id: "x".into(),
+            captured_at: "2026-11-24T01:29:55.000Z".into(),
+            url: "Window".into(),
+            title: "Window".into(),
+            page_title: String::new(),
+            page_url: String::new(),
+            profile: String::new(),
+            mode: "visible".into(),
+            image_width_px: 40,
+            image_height_px: 10,
+            dpr: 1.0,
+            size_bytes: 0,
+            full_path: String::new(),
+            thumb_path: String::new(),
+            note: String::new(),
+            banner_enabled: true,
+            banner_baked: false,
+        };
+        let style = banner::Style::from(&crate::settings::Settings::default());
+        let dates = crate::platform::fake::Fake::default();
+        let with = image::load_from_memory(&banner_png(&style, &row, &s, &png, &dates).unwrap()).unwrap();
+        assert_eq!((with.width(), with.height()), (40, 10 + 72), "banner strip above the capture");
+
+        row.banner_enabled = false;
+        assert_eq!(banner_png(&style, &row, &s, &png, &dates).unwrap(), png, "copied as stored, no re-encode");
+    }
+
+    #[test]
+    fn the_native_row_carries_what_the_banner_needs() {
+        let row = new_capture(&shot(4, 2), CaptureMode::FrontWindow, "2026-11-24T00:00:00.000Z");
+        assert_eq!((row.image_width_px, row.image_height_px, row.dpr), (4, 2, 2.0));
+        assert_eq!((row.page_title.as_str(), row.page_url.as_str()), ("Page", "https://example.com"));
+        assert_eq!(row.mode, "frontWindow");
+        assert!(row.banner_enabled && row.note.is_empty());
+    }
+}
+

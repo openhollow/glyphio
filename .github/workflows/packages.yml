@@ -1,0 +1,148 @@
+# Builds the Linux and Windows packages. The macOS app is released from the maintainer's Mac (see
+# ci.yml), which cannot build these.
+#
+#   published release   → builds from its tag and attaches the packages to it
+#   pull request        → builds when packaging changes, to prove the packages still come out
+#   run by hand         → builds and keeps the packages as an artifact
+#
+# With the TAURI_SIGNING_PRIVATE_KEY secret (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD), the
+# AppImage and the Windows installer are also added to the release's latest.json, so installed
+# copies are offered them.
+name: Packages
+
+on:
+  release:
+    types: [published]
+  pull_request:
+    paths:
+      - scripts/release-linux.sh
+      - scripts/release-windows.sh
+      - scripts/build-engine.sh
+      - scripts/smoke.py
+      - src-tauri/tauri.linux.conf.json
+      - src-tauri/tauri.windows.conf.json
+      - src-tauri/windows/**
+      - espanso/**
+      - .github/workflows/packages.yml
+  workflow_dispatch:
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux packages
+    # The oldest supported Ubuntu with WebKitGTK 4.1: what is built here runs on newer systems.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            espanso
+          cache-on-failure: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libx11-dev libxtst-dev libxkbcommon-dev libdbus-1-dev patchelf xdg-utils
+      - run: npm ci
+      - name: Build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+        run: bash scripts/release-linux.sh
+      - name: The app starts, expands a trigger and captures the screen
+        run: |
+          sudo apt-get install -y xvfb openbox xdotool xclip python3-tk
+          mkdir smoke && tar -C smoke -xzf dist/*_portable.tar.gz
+          xvfb-run -a -s "-screen 0 1280x800x24" bash -c 'openbox & sleep 1; dbus-run-session -- /usr/bin/python3 scripts/smoke.py smoke/Glyphio'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: dist/
+
+  windows:
+    name: Windows packages
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            espanso
+          cache-on-failure: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+        run: bash scripts/release-windows.sh
+      - name: The app starts, expands a trigger and captures the screen
+        run: |
+          7z x -bso0 -osmoke dist/*_portable.zip
+          python scripts/smoke.py smoke/Glyphio
+      - name: The installer needs no administrator and removes what it put there
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $setup = (Get-Item dist/*-setup.exe).FullName
+          Start-Process $setup /S -Wait
+          $dir = "$env:LOCALAPPDATA\Glyphio"
+          foreach ($f in 'glyphio.exe', 'glyphio-engine.exe', 'extension\manifest.json') {
+            if (!(Test-Path "$dir\$f")) { Get-ChildItem $dir -Recurse; throw "$f was not installed" }
+          }
+          Start-Process "$dir\uninstall.exe" /S -Wait
+          Start-Sleep 5
+          if (Test-Path "$dir\glyphio.exe") { throw "the app is still there" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-packages
+          path: dist/
+
+  # One job for both, because they edit the same latest.json.
+  attach:
+    name: Attach to the release
+    if: github.event_name == 'release'
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" dist/Glyphio_* --clobber
+          shopt -s nullglob
+          entries=(dist/latest-*.json)
+          if [ ${#entries[@]} -gt 0 ]; then
+            gh release download "$TAG" --pattern latest.json --dir manifest
+            jq -s '.[0].platforms += (.[1:] | add) | .[0]' manifest/latest.json "${entries[@]}" > latest.json
+            gh release upload "$TAG" latest.json --clobber
+          fi

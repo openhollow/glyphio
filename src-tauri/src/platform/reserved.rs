@@ -9,6 +9,7 @@ use tauri_plugin_global_shortcut::Shortcut;
 pub enum Os {
     MacOs,
     Windows,
+    Linux,
 }
 
 /// `(accelerator, reason)`; the reason completes "… is <reason>".
@@ -37,16 +38,28 @@ const WINDOWS: Reserved = &[
     ("Command+Space", "reserved for switching input language"),
 ];
 
+// `Command` is the Super key. Desktops differ; these hold on GNOME and KDE alike.
+const LINUX: Reserved = &[
+    ("Alt+Tab", "reserved for switching windows"),
+    ("Alt+F4", "reserved for closing windows"),
+    ("Control+Alt+Delete", "reserved for logging out"),
+    ("Command+L", "reserved for locking the screen"),
+    ("Command+D", "reserved for showing the desktop"),
+];
+
 pub fn reserved_for(os: Os) -> Reserved {
     match os {
         Os::MacOs => MACOS,
         Os::Windows => WINDOWS,
+        Os::Linux => LINUX,
     }
 }
 
 pub fn current_os() -> Os {
     if cfg!(target_os = "windows") {
         Os::Windows
+    } else if cfg!(target_os = "linux") {
+        Os::Linux
     } else {
         Os::MacOs
     }
@@ -70,7 +83,7 @@ mod tests {
 
     #[test]
     fn every_listed_chord_parses() {
-        for os in [Os::MacOs, Os::Windows] {
+        for os in [Os::MacOs, Os::Windows, Os::Linux] {
             for (c, _) in reserved_for(os) {
                 assert!(Shortcut::from_str(c).is_ok(), "{c} on {os:?}");
             }
@@ -94,7 +107,7 @@ mod tests {
             &s.shortcut_capture_scroll_page, &s.shortcut_open_history, &s.shortcut_open_palette,
             &s.shortcut_open_clipboard,
         ];
-        for os in [Os::MacOs, Os::Windows] {
+        for os in [Os::MacOs, Os::Windows, Os::Linux] {
             for d in defaults {
                 assert!(reason(os, &chord(d)).is_none(), "{d} is reserved on {os:?}");
             }

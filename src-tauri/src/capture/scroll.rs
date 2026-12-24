@@ -30,8 +30,10 @@ use crate::platform::{Progress, RectSession};
 
 #[cfg(test)]
 mod fixtures;
-mod png_stream;
+mod page;
+pub(crate) mod png_stream;
 mod stitch;
+mod aim;
 
 /// Default height limit in points; `scrollMaxHeightPt` overrides it.
 pub const DEFAULT_MAX_HEIGHT_PT: f64 = 30_000.0;
@@ -45,8 +47,6 @@ const POINTER_SLACK: f64 = 24.0;
 const PAUSE_LIMIT: Duration = Duration::from_secs(30);
 /// Granularity of every wait in the loop, so an Esc lands well inside one frame time.
 const TICK: Duration = Duration::from_millis(40);
-/// Keep synthetic wheel deltas in the range accepted consistently by macOS clients.
-const MAX_SCROLL_DELTA: i32 = 10;
 
 /// Set by [`request_stop`], cleared at the start of every capture.
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -57,7 +57,7 @@ pub fn request_stop() {
     STOP.store(true, Ordering::SeqCst);
 }
 
-fn stopping() -> bool {
+pub(crate) fn stopping() -> bool {
     STOP.load(Ordering::SeqCst)
 }
 
@@ -76,11 +76,20 @@ pub struct Job {
     pub rect: (f64, f64, f64, f64),
     /// Stop once this much content (points) is gathered.
     pub max_height_pt: f64,
+    /// The browser whose page fills the region — pid and application name — when the
+    /// capture is aimed at a whole page. It may let the capture scroll the page from inside
+    /// (see `page`); a dragged region is always scrolled with the wheel.
+    pub page: Option<(i32, String)>,
+    /// Try a few points for one that scrolls the page itself (see [`aim`]) instead of trusting
+    /// the centre. Off for a dragged region: the user already said what scrolls.
+    pub find_scroller: bool,
+    /// Begin at the top of the page and return to where it was afterwards.
+    pub from_top: bool,
 }
 
 impl Job {
     pub fn new(rect: (f64, f64, f64, f64)) -> Self {
-        Self { rect, max_height_pt: DEFAULT_MAX_HEIGHT_PT }
+        Self { rect, max_height_pt: DEFAULT_MAX_HEIGHT_PT, page: None, find_scroller: false, from_top: false }
     }
 }
 
@@ -88,6 +97,17 @@ impl Job {
 pub trait ScrollDriver {
     fn capture(&mut self, rect: (f64, f64, f64, f64)) -> anyhow::Result<(RgbaImage, f64)>;
     fn scroll(&mut self, delta: i32) -> anyhow::Result<()>;
+    /// The most one [`ScrollDriver::scroll`] takes.
+    fn largest_scroll(&self) -> i32 {
+        10
+    }
+    /// Move the content `delta_px` pixels of the captured image (negative: down the page), at
+    /// `dpr` pixels per point. Wheel drivers send it as a run of small wheel events.
+    fn scroll_by(&mut self, delta_px: i32, _dpr: f64) -> anyhow::Result<()> {
+        dispatch_scroll(self, delta_px)
+    }
+    /// Send later wheel events to `point` (global points), inside the captured region.
+    fn aim(&mut self, _point: (f64, f64)) {}
     /// Where the main scroll container is, read from something other than the pixels (the
     /// accessibility tree). `None` when the platform cannot tell; the loop then relies on
     /// pixel comparison alone.
@@ -100,6 +120,10 @@ pub trait ScrollDriver {
 #[derive(Default)]
 struct PlatformDriver {
     session: Reused,
+    /// Where the wheel events land; the region's centre until [`aim`] picks another point.
+    aim: Option<(f64, f64)>,
+    /// The region is a page's own viewport, not a rectangle dragged somewhere inside one.
+    whole_page: bool,
 }
 
 impl ScrollDriver for PlatformDriver {
@@ -111,10 +135,19 @@ impl ScrollDriver for PlatformDriver {
         crate::platform::current().input.post_scroll(delta)
     }
 
-    /// Asked at the point the wheel events land: the region's centre, where the pointer is
-    /// parked. Also keeps the browser's accessibility tree warm for the whole capture.
+    fn largest_scroll(&self) -> i32 {
+        crate::platform::current().input.largest_scroll()
+    }
+
+    fn aim(&mut self, point: (f64, f64)) {
+        self.aim = Some(point);
+        crate::platform::current().input.warp_cursor(point);
+    }
+
+    /// Asked at the point the wheel events land, where the pointer is parked. Also keeps the browser's accessibility tree warm for the whole capture.
     fn progress(&mut self, rect: (f64, f64, f64, f64)) -> Option<Progress> {
-        crate::platform::current().inspector.scroll_progress((rect.0 + rect.2 / 2.0, rect.1 + rect.3 / 2.0))
+        let point = self.aim.unwrap_or((rect.0 + rect.2 / 2.0, rect.1 + rect.3 / 2.0));
+        crate::platform::current().inspector.scroll_progress(point, self.whole_page.then_some(rect))
     }
 }
 
@@ -193,9 +226,20 @@ pub fn capture(
     input.warp_cursor((x + w / 2.0, y + h / 2.0));
     std::thread::sleep(Duration::from_millis(120));
 
-    let mut driver = PlatformDriver::default();
     let mut control = LiveControl { job: &job, heartbeat: &heartbeat, progress: &progress };
-    let result = capture_loop(&job, &mut driver, &mut control);
+    let script = job
+        .page
+        .as_ref()
+        .and_then(|(pid, app)| crate::platform::current().inspector.page_script(*pid, app));
+    let pixels = || PlatformDriver { whole_page: job.page.is_some(), ..Default::default() };
+    let assisted = script.and_then(|s| page::PageDriver::begin(pixels(), s, job.rect));
+    let result = match assisted {
+        Some(mut driver) => {
+            log::info!("scrolling capture: scrolling the page from inside");
+            capture_loop(&job, &mut driver, &mut control)
+        }
+        None => aimed_capture(&job, &mut pixels(), &mut control),
+    };
     // Give the pointer back where we found it — but only if it is still where we put it. If the
     // user has moved it themselves (that's what pauses the capture), yanking it back would be
     // the rudest possible ending.
@@ -216,7 +260,27 @@ pub fn capture_with_driver<D: ScrollDriver>(job: Job, driver: &mut D) -> anyhow:
     if w < 40.0 || h < 40.0 {
         anyhow::bail!("selection too small");
     }
-    capture_loop(&job, driver, &mut Unattended)
+    aimed_capture(&job, driver, &mut Unattended)
+}
+
+/// [`capture_loop`] with the wheel aimed and the page at its top first, as the job asks. The page
+/// goes back to where it was however the capture ends.
+fn aimed_capture<D: ScrollDriver, C: LoopControl>(
+    job: &Job,
+    driver: &mut D,
+    ctl: &mut C,
+) -> anyhow::Result<Outcome> {
+    if job.find_scroller && !aim::find_scroller(driver, ctl, job.rect)? {
+        anyhow::bail!(aim::NO_SCROLLER);
+    }
+    let start = if job.from_top { aim::to_top(driver, ctl, job.rect)? } else { None };
+    let result = capture_loop(job, driver, ctl);
+    if let Some(offset) = start {
+        if let Err(e) = aim::seek(driver, ctl, job.rect, offset, 1.0) {
+            log::info!("scrolling capture: could not return the page to where it was: {e:#}");
+        }
+    }
+    result
 }
 
 /// The environment the loop runs in: whether it may continue, how to wait, where to report.
@@ -225,6 +289,8 @@ trait LoopControl {
     fn before_scroll(&mut self, frames: usize) -> Option<StopReason>;
     /// Wait `d`, keeping the capture's deadline alive. False when an Esc cut the wait short.
     fn pause(&mut self, d: Duration) -> bool;
+    /// Wait `d` whatever Escape says: for putting the page back, which an early stop needs too.
+    fn rest(&mut self, d: Duration);
     /// Progress text for the menu bar.
     fn progress(&mut self, text: String);
 }
@@ -238,6 +304,7 @@ impl LoopControl for Unattended {
     fn pause(&mut self, _: Duration) -> bool {
         true
     }
+    fn rest(&mut self, _: Duration) {}
     fn progress(&mut self, _: String) {}
 }
 
@@ -260,6 +327,10 @@ impl<H: Fn(), P: Fn(String)> LoopControl for LiveControl<'_, H, P> {
     fn pause(&mut self, d: Duration) -> bool {
         (self.heartbeat)();
         nap(d)
+    }
+    fn rest(&mut self, d: Duration) {
+        (self.heartbeat)();
+        std::thread::sleep(d);
     }
     fn progress(&mut self, text: String) {
         (self.progress)(text);
@@ -385,7 +456,7 @@ fn capture_loop<D: ScrollDriver, C: LoopControl>(
             break StopReason::LimitReached;
         }
         let delta = -((job.rect.3 * SCROLL_FRACTION * capture_dpr).round() as i32);
-        dispatch_scroll(driver, delta)?;
+        driver.scroll_by(delta, capture_dpr)?;
         let Some((mut frame, mut dpr)) = settled_frame(driver, ctl, job.rect)? else {
             break StopReason::Stopped;
         };
@@ -404,7 +475,16 @@ fn capture_loop<D: ScrollDriver, C: LoopControl>(
                 if stalls >= STALL_LIMIT {
                     break StopReason::Stalled;
                 }
-                continue; // the pixels may have changed (a nested scroller): don't keep them
+                // The pixels changed but the page did not: something else is under the pointer
+                // now. Undo that and look for a point that still scrolls the page.
+                let elsewhere = !stitcher.last().is_some_and(|prev| frames_identical(prev, &frame));
+                if job.find_scroller && elsewhere {
+                    driver.scroll_by(-delta, capture_dpr)?;
+                    if !aim::find_scroller(driver, ctl, job.rect)? {
+                        break StopReason::Stalled;
+                    }
+                }
+                continue; // whatever moved, it was not the page: don't keep the frame
             }
         } else if !moved {
             // No oracle and nothing changed: believe it is the end only after waiting longer,
@@ -483,9 +563,10 @@ fn progress_advanced(before: Option<Progress>, after: Option<Progress>) -> bool 
     }
 }
 
-fn dispatch_scroll<D: ScrollDriver>(driver: &mut D, mut delta: i32) -> anyhow::Result<()> {
+fn dispatch_scroll<D: ScrollDriver + ?Sized>(driver: &mut D, mut delta: i32) -> anyhow::Result<()> {
+    let most = driver.largest_scroll();
     while delta != 0 {
-        let step = delta.clamp(-MAX_SCROLL_DELTA, MAX_SCROLL_DELTA);
+        let step = delta.clamp(-most, most);
         driver.scroll(step)?;
         delta -= step;
     }
@@ -613,7 +694,7 @@ mod tests {
         }
 
         fn scroll(&mut self, delta: i32) -> anyhow::Result<()> {
-            assert!(delta.abs() <= MAX_SCROLL_DELTA);
+            assert!(delta.abs() <= self.largest_scroll());
             self.scrolls += 1;
             let distance = delta.unsigned_abs();
             self.offset = (self.offset + distance).min(self.page.height() - self.view_h);
@@ -679,6 +760,7 @@ mod tests {
             fn pause(&mut self, _: Duration) -> bool {
                 true
             }
+            fn rest(&mut self, _: Duration) {}
             fn progress(&mut self, _: String) {}
         }
         let outcome = capture_loop(&Job::new((0.0, 0.0, w as f64, view_h as f64)), &mut driver, &mut StopNow)
@@ -884,7 +966,7 @@ mod tests {
 
     fn run(page: &mut Page, max_height_pt: f64) -> Outcome {
         let rect = (0.0, 0.0, page.page.width() as f64, page.view_h as f64);
-        capture_with_driver(Job { rect, max_height_pt }, page).expect("capture")
+        capture_with_driver(Job { max_height_pt, ..Job::new(rect) }, page).expect("capture")
     }
 
     #[test]

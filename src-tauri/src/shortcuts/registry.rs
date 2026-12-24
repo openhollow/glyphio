@@ -164,6 +164,26 @@ impl Registry {
         &self.status
     }
 
+    /// The chord `key` holds, for a desktop that reports presses by action instead of by key.
+    pub fn chord(&self, key: &str) -> Option<Shortcut> {
+        self.keys.get(key).copied()
+    }
+
+    /// Record what the desktop made of the bindings it was offered: those not in `assigned` are
+    /// refused with `reason`, and a press can no longer reach them.
+    pub fn settle(&mut self, assigned: &[String], reason: &str) -> Vec<ShortcutStatus> {
+        for s in &mut self.status {
+            if s.registration == Registration::Registered && !assigned.iter().any(|id| id == s.key) {
+                s.registration = Registration::Refused(reason.into());
+                if let Some(chord) = self.keys.remove(s.key) {
+                    self.table.remove(&chord);
+                    self.held.remove(&chord);
+                }
+            }
+        }
+        self.status.clone()
+    }
+
     /// Start listening for `key`'s chord. Refused when Glyphio does not hold it, since no press
     /// could arrive.
     pub fn begin_test(&mut self, key: &str, now: Instant) -> Result<(), TestOutcome> {
@@ -246,6 +266,20 @@ mod tests {
             action,
             accelerator: acc.into(),
         }
+    }
+
+    #[test]
+    fn a_desktop_that_assigns_only_some_actions_leaves_the_rest_refused() {
+        let mut r = Registry::default();
+        let all = [b("one", VISIBLE, "Alt+KeyA"), b("two", Action::OpenHistory, "Alt+KeyB"), b("off", Action::OpenPalette, "")];
+        r.apply(&all, &mut Fake::default());
+        let status = r.settle(&["two".into()], "not assigned");
+        assert_eq!(status[0].registration, Registration::Refused("not assigned".into()));
+        assert_eq!(status[1].registration, Registration::Registered);
+        assert_eq!(status[2].registration, Registration::Empty);
+        assert_eq!(r.chord("one"), None);
+        assert_eq!(r.lookup(&chord("Alt+KeyA")), None);
+        assert_eq!(r.chord("two"), Some(chord("Alt+KeyB")));
     }
 
     const VISIBLE: Action = Action::Capture {

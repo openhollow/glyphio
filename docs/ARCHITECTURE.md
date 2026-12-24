@@ -3,7 +3,8 @@
 ## Purpose and boundaries
 
 Glyphio is a local-first desktop application that combines text expansion, screenshot capture,
-and clipboard history. macOS is the supported production platform. Team sync is optional and
+and clipboard history. macOS is the supported production platform; the [Windows](WINDOWS.md) and
+[Linux](LINUX.md) apps are newer and less tested. Team sync is optional and
 only shares snippet groups deliberately assigned to a team; personal snippets, captures, and
 clipboard history remain local.
 
@@ -67,7 +68,7 @@ the upstream process model and keeps changes rebasing-friendly. Glyphio owns the
 tray, notifications, and configuration generation. The sidecar receives isolated
 `ESPANSO_*_DIR` paths and hot-reloads generated configuration.
 
-The fork has three deliberate deviations from upstream:
+The fork has four deliberate deviations from upstream:
 
 - On macOS it suppresses espanso's own Accessibility prompt because Glyphio owns permission
   guidance, and it rechecks trust periodically so granting access can restart the worker and
@@ -80,8 +81,11 @@ The fork has three deliberate deviations from upstream:
   app-specific config that matches the focused application. Upstream couples snippets to the
   single active config; Glyphio separates those concerns so a delivery-only config can win
   backend precedence without hiding snippets contributed by another matching scope.
+- On macOS, `espanso-render/src/extension/exec_util.rs` reads a fish login shell's PATH with
+  `string join : $PATH`. Upstream v2.4.0 uses `echo $PATH`, which fish prints space-separated, so
+  every `shell` var failed for fish users. Drop this once upstream fixes it.
 
-The latter two deviations live in `espanso-config` and the worker config adapter. Keep the
+The second and third deviations live in `espanso-config` and the worker config adapter. Keep the
 first-match behavior and all-match-path union covered together: changing either independently can
 silently select the wrong delivery policy or make an application's snippets disappear.
 
@@ -111,9 +115,15 @@ Every capture logs one line from `capture/trace.rs`:
 `capture-trace mode=visible acquire=120ms encode=88ms present=4ms total=212ms size=5120x2880`.
 It holds a mode name, fixed stage names and numbers only; the formatter takes no free text, so
 titles, URLs and clipboard content cannot reach it. `acquire` includes the user's selection time
-for picker and scrolling modes. Persist and clipboard happen in the editor page and are not yet
-traced. Launch logs `launch-timing state-built|tray-ready|engine-spawned|setup-done=<ms>` from
-`launch.rs`. `examples/bench_encode.rs` (synthetic 5K frame) and `examples/bench_capture.rs`
+for picker and scrolling modes. Persist is traced natively (`Stage::Persist`). Launch logs
+`launch-timing state-built|tray-ready|stores-open|engine-spawned|setup-done=<ms>` from
+`launch.rs`. A launch renders the engine config only when its inputs changed
+(`SnippetStore::render_yaml_if_changed`, with a digest in `.glyphio-render-stamp`), opens History
+and the clipboard store lazily (or off the main thread once the menu bar is up), and a login
+launch after setup builds no web view at all. The Settings window loads its snippet editor
+(`ui/settings/snippet-editor.mjs`) and History view (`history-view.mjs`) with `import()` the
+first time they open, and is destroyed after five minutes hidden; the clipboard watcher slows to
+2 s after a quiet minute and 5 s while the session is locked. `examples/bench_encode.rs` (synthetic 5K frame) and `examples/bench_capture.rs`
 (`visible`, `frontWindow` through the real backend) print percentiles.
 
 ### Engine supervision
@@ -138,8 +148,8 @@ implementation in `platform/macos/` (the former `capture/backend.rs`, `capture/a
 login item, the window-shell calls from `windows.rs`, and process control). `platform::current()`
 builds the implementation once; `platform::fake` (tests) is a minimal in-memory one. Pure cores
 (capture lifecycle, stitching, delivery rules, the engine reaper and respawn budget, the login-item
-decisions) do not reference OS crates. Moved without behaviour change; the macOS verification
-matrix is the check.
+decisions) do not reference OS crates. `platform/windows/` and
+`platform/linux/` implement the same traits; see [Windows](WINDOWS.md) and [Linux](LINUX.md).
 
 ### Permission model
 
@@ -194,11 +204,12 @@ retried silently. A login launch is recognised from the launch Apple event
 (`keyAELaunchedAsLogInItem`, read in `startup::note_launch_event`), and for one more release also
 from `--hidden` / `--launch-at-login`, so it shows no Settings window. On first launch of this
 version `autostart::migrate_legacy` removes the AppleScript login item named "Glyphio" (the only
-remaining `osascript` call, best-effort, and skipped on a fresh install so a new user is never asked for Automation; if Automation is denied Settings says to remove it by hand)
+`osascript` call at launch, best-effort, and skipped on a fresh install so a new user is never asked for Automation; if Automation is denied Settings says to remove it by hand)
 and any LaunchAgent plist whose first program argument is `…/Contents/MacOS/glyphio` inside a
 bundle with identifier `io.glyphio.app`, wherever it lives. `scripts/verify-edr-surface.sh` asserts
-no scripted backend is selected and `osascript` appears nowhere else. There is no login-item
-backend off macOS yet (see `docs/WINDOWS.md`).
+no scripted backend is selected and that `osascript` appears in only one other place,
+`platform/macos/page_script.rs`, which scrolls a browser page during a capture the user started. Windows
+uses a value under the user's `Run` key and Linux an XDG autostart entry.
 
 ### Clearing clipboard history from the palette
 
@@ -249,6 +260,38 @@ run one at a time; a second capture is already refused by the lifecycle, and the
 capture flag is unchanged. A panicking request is logged and the worker carries on; the capture
 deadline below clears its indicator.
 
+### Browser pages
+
+A browser capture should hold the page and none of the browser. Two methods do this, each where it
+is the more accurate:
+
+- **The visible page** is measured from outside (`platform/macos/inspect.rs`) and photographed like
+  any other region. No extension is needed. A page's own accessibility frame is not enough: once
+  scrolled it runs on under the tabs, address bar and bookmarks. So the frame is clipped to the
+  scroll view around it, then the window's toolbars and any toolbar strip floating over it are
+  taken off the top. With `browserPageOnly` on (the default), Frontmost Window and Full Window
+  captures of a browser are cut to the page too; when the page can't be found they keep the whole
+  window and the menu bar says so.
+- **The whole scrolling page** is best taken from inside, because the page knows exactly where it
+  is. Scrolling Page asks the extension of the browser in front if one is connected, then tries
+  Apple Events (`page_script.rs`), then works from pixels. The first two share one page helper,
+  `extension/page-helper.js`, start at the top of the page and put everything back afterwards.
+
+The extension (`extension/`, one folder for Chromium and Firefox) also has its own snip, visible
+area, full page and full window. It talks to the app by native messaging:
+
+```text
+extension  ⇄  relay (Glyphio's own executable, started by the browser)  ⇄  extension.sock  ⇄  app
+```
+
+`src-tauri/src/extension/` holds the relay, the message format and the app's side. Pictures arrive
+as PNG parts and are streamed into one file, so page length does not decide memory use; from there
+they follow the same delivery as every other capture. The relay starts the app only when the user
+takes a capture, so an app that was quit stays quit. A page browsers keep extensions out of, or a
+private window the extension cannot see, is declined before it begins and the app's own capture
+goes ahead. Browsers learn about the app from one small file each, written only by **Connect
+browsers** in Settings and removed by **Disconnect**.
+
 ### Scroll progress oracle
 
 The scrolling loop (`capture::scroll`) can ask its `ScrollDriver` for a `Progress` (offset, extent,
@@ -277,6 +320,43 @@ Progress ("40%" with an oracle, else a frame count) is written to the active cap
 a capture that ended before the end of the page (limit, stall, pointer) carries the reason into its
 Succeeded presentation. The loop talks to its environment through `LoopControl`, so tests run with
 virtual time. The setting has no UI yet; it is read from `settings.json`.
+
+### Capture delivery
+
+`capture::finish` encodes once and then saves the capture natively (`persist_native`) before any
+window opens: the PNG, a 320 px thumbnail and the history row. With history switched off the row
+is a scratch row in an owner-only `history/scratch` folder, left out of the list and of retention,
+and removed at launch, when the live editor closes, and when the next capture replaces it. The
+editor and the silent worker then receive the row id and file path, load the image through the
+asset protocol, and only add the banner, copy and acknowledge, so killing the page mid-delivery
+still leaves the capture in history. The banner strip is drawn natively (`capture::banner`, with
+the bundled Inter font) from the same line rules as `ui/shared/banner.js`; the editor asks for the
+strip with `render_banner_strip`, and a silent capture never loads a page at all: the strip is
+stacked on the stored PNG and written to the pasteboard (PNG plus TIFF) by `capture::finish`.
+Golden images for each banner setting at 1x and 2x live in `src-tauri/tests/golden/banner`
+(`GLYPHIO_BLESS=1 cargo test banner` regenerates them). The pre-1.3 path, where the page encodes and saves itself,
+stays for one release behind the `legacyDelivery` setting.
+
+What follows a capture is the `captureDelivery` setting: `preview` (the default), `editor` or
+`silent`. A file without it is migrated from the old `silentCapture` switch (silent stays silent,
+everything else becomes the preview), and saving writes `silentCapture` back in step for an older
+build. A preview capture is copied exactly like a silent one, then `windows::open_preview` builds
+`ui/preview` per capture as a summoned surface, never focused, in the bottom-right corner of the
+active display, so it appears over full-screen apps without taking the keyboard. Its Edit opens the
+row in the editor, Discard deletes the row (the clipboard keeps what was copied), and the card
+closes itself after a few seconds unless the pointer is on it (`ui/preview/state.mjs`). Scratch
+rows are purged once no editor, preview or stored-capture window is left showing one. With
+`legacyDelivery` on, the preview falls back to the editor.
+
+Image bytes cross the IPC boundary raw, never as base64: the page sends the PNG as the invoke
+body and the other arguments as percent-encoded JSON in the `x-glyphio-args` header
+(`ui/shared/ipc-bytes.mjs` and `src-tauri/src/ipc_bytes.rs`), and Rust answers with a raw
+`Response` (`read_capture_png`). Every command that reads or writes image or file bytes is async
+and does the work in `spawn_blocking`, thumbnails are made natively from the content PNG
+(`capture::thumbnail_from_png`), and History's Copy and Save composite the banner natively
+(`copy_stored_capture`, `export_stored_capture`). In debug builds `watchdog.rs` posts a no-op to
+the main thread every 100 ms and logs any that run more than 250 ms late, naming the last command
+invoked and a tally of the commands that preceded stalls.
 
 ### Scroll stitching
 

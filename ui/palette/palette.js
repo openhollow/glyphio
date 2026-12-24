@@ -5,7 +5,7 @@
 // what Enter means:
 //
 //   clipboard  ↩ paste it where you were · ⌘↩ load the clipboard only · ⌘P pin · ⌘⌫ forget
-//   capture    ↩ take the shot into the editor · ⌘↩ straight to the clipboard
+//   capture    ↩ take the shot and show it · ⌘↩ straight to the clipboard
 //   snippets   ↩ expand into the app you came from · ⌘↩ copy the body
 //
 // Everything that leaves this window goes through a Rust command that hides the palette and
@@ -13,6 +13,7 @@
 // arrives nowhere if Glyphio still has focus.
 
 import { icon } from '../shared/icons.js';
+import { keys as keyNames, localizeMarkup, words } from '../shared/platform.mjs';
 import { clipKeyIntent, confirmationText } from './clip-keys.mjs';
 
 const { invoke, convertFileSrc } = window.__TAURI__.core;
@@ -31,6 +32,8 @@ const VIEWS = ['clipboard', 'captures', 'snippets'];
 const KINDS = ['all', 'text', 'image'];
 const LABELS = { clipboard: 'Clipboard', captures: 'Capture', snippets: 'Snippets' };
 const labelOf = (v) => LABELS[v];
+
+localizeMarkup();
 
 /** Per-view chrome: the leading glyph, the search placeholder, and the footer legend. */
 const CHROME = {
@@ -230,7 +233,7 @@ function emptyRow(n) {
     return li;
   }
   if (view === 'snippets' && !snippets.length) {
-    li.innerHTML = 'No snippets yet.<br>Add some from <b>Snippets &amp; Settings</b> in the menu bar.';
+    li.innerHTML = 'No snippets yet.<br>Add some from <b>Snippets &amp; Settings</b> in the ' + `${words().tray}.`;
     return li;
   }
   // Nothing here, but maybe somewhere else — say so rather than look broken.
@@ -238,7 +241,7 @@ function emptyRow(n) {
   li.innerHTML = q ? `Nothing in ${labelOf(view)} matches “${escapeHtml(q)}”.` : `Nothing in ${labelOf(view)}.`;
   if (elsewhere.length) {
     li.innerHTML += `<br><b>${elsewhere
-      .map((v) => `${n[v]} in ${labelOf(v)} (⌘${VIEWS.indexOf(v) + 1})`)
+      .map((v) => `${n[v]} in ${labelOf(v)} (${keyNames(`⌘${VIEWS.indexOf(v) + 1}`)})`)
       .join(' · ')}</b>`;
   }
   return li;
@@ -310,7 +313,7 @@ function drawFoot() {
   if (confirming && view === 'clipboard') {
     for (const [key, what] of [['↩', 'clear'], ['⌥↩', 'clear including pinned'], ['E', 'also empty clipboard'], ['esc', 'cancel']]) {
       const span = document.createElement('span');
-      span.innerHTML = `<kbd>${key}</kbd> ${what}`;
+      span.innerHTML = `<kbd>${keyNames(key)}</kbd> ${what}`;
       foot.append(span);
     }
     return;
@@ -324,7 +327,7 @@ function drawFoot() {
   }
   for (const [key, what] of CHROME[view].keys) {
     const span = document.createElement('span');
-    span.innerHTML = `<kbd>${key}</kbd> ${what}`;
+    span.innerHTML = `<kbd>${keyNames(key)}</kbd> ${what}`;
     foot.append(span);
   }
   const spacer = document.createElement('span');
@@ -401,7 +404,7 @@ function confirmRow() {
     return b;
   };
   actions.append(button('↩ Clear', 'danger', () => doClear(false)));
-  if (pinned) actions.append(button('⌥↩ Clear including pinned', 'danger', () => doClear(true)));
+  if (pinned) actions.append(button(keyNames('⌥↩ Clear including pinned'), 'danger', () => doClear(true)));
   actions.append(button('esc Cancel', '', stopConfirming));
   const toggle = document.createElement('label');
   const box = document.createElement('input');
