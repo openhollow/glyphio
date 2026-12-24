@@ -40,8 +40,8 @@ writes nothing and gets what the desktop offers without a name.
 | --- | --- | --- |
 | GNOME 46 (Ubuntu 24.04) | No portal: bind `glyphio --capture <mode>` in Settings | Visible screen, region and window |
 | GNOME 50 (Ubuntu 26.04) | GNOME asks once, then remembers | Region and window through GNOME's picker. GNOME asks whether to allow pictures of the whole screen only while a Glyphio window is in front; until that is allowed, "Visible" opens the picker |
-| Plasma 5.27 | Its portal never assigns any, so Glyphio doesn't ask: bind the command | Not confirmed |
-| Plasma 6.6 | Plasma asks once, then remembers. Change them in System Settings | PLASMA6 |
+| Plasma 5.27 | Its portal never assigns any, so Glyphio doesn't ask: bind the command | Not confirmed, for the same reason as Plasma 6.6 |
+| Plasma 6.6 | Plasma asks once, then remembers. Change them in System Settings | Plasma asks once whether to allow pictures of the whole screen, and has its own dialog for the rest. The questions were checked, the pictures not: its test session had no graphics card |
 
 Checked on 2026-12-24 in test sessions without a graphics card.
 
