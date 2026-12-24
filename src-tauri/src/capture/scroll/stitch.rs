@@ -13,6 +13,10 @@
 //!   stay the same (a fixed sidebar) are left out of the signature too.
 //! * **A partial last scroll.** The page stops at its end, so the final overlap can be
 //!   anything up to a full frame. The final frame is searched over the full range.
+//! * **The window's own edges.** A window's rounded bottom corners and a page's scroll bar are
+//!   in every frame but are not the page. They are left out of the overlap signature, the
+//!   lowest rows of a frame are taken from the next one, which has them higher up, and a scroll
+//!   bar down the right side is left out of the picture ([`scroll_bar`]).
 //! * **A known scroll distance.** When the platform measured how far the page moved, that is
 //!   the expected overlap and a few pixels either way is enough to search.
 
@@ -27,8 +31,15 @@ const MEASURED_SEARCH: i64 = 4;
 /// Mean-absolute-difference (0-255) below which two bands are "the same".
 const MATCH_THRESHOLD: f64 = 8.0;
 /// Candidates within this much of the best difference are ties; the one nearest the expected
-/// overlap wins, which keeps flat or repeated content from pulling the join elsewhere.
+/// overlap wins, which keeps flat or repeated content from pulling the join elsewhere. Less
+/// when the best is nearly exact: on a sparse page one row off differs by only a little, and
+/// repeats of a still page are as exact as each other.
 const TIE: f64 = 0.25;
+/// The outermost 1/40 of the width, on each side, that a match does not look at: wide enough for
+/// a scroll bar and the curve of a window's corner.
+const EDGE: u32 = 40;
+/// The lowest 1/16 of a frame, left to the next frame, for the same reason.
+const TAIL: u32 = 16;
 /// Coarse positions the full-range search refines.
 const REFINE: usize = 6;
 /// Mean difference below which a row counts as unchanged between frames.
@@ -198,7 +209,7 @@ impl Search<'_> {
         let best = candidates.iter().map(|c| c.0).fold(f64::MAX, f64::min);
         candidates
             .iter()
-            .filter(|c| c.0 <= best + TIE)
+            .filter(|c| c.0 <= best + TIE.min(best / 2.0 + 0.002))
             .min_by_key(|c| (c.1 as i64 - self.expected).abs())
             .copied()
     }
@@ -233,13 +244,54 @@ impl Search<'_> {
     }
 }
 
+/// How many columns at the right of the first two frames are a scroll bar; 0 when there is none.
+///
+/// A thumb gives it away: down those columns there is one colour with a single run of another,
+/// and the run is lower in the second frame. The track is as wide as the thumb and the gap
+/// beside it on both sides. A thumb drawn over the page itself is not found, since the colour
+/// around it changes, and nothing is cut away there.
+pub(super) fn scroll_bar(first: &RgbaImage, second: &RgbaImage) -> u32 {
+    let (w, h) = first.dimensions();
+    if second.dimensions() != (w, h) || h < 64 {
+        return 0;
+    }
+    let widest = (w / EDGE).min(64);
+    let end = h - h / TAIL; // above the window's corner
+    let alike = |a: &image::Rgba<u8>, b: &image::Rgba<u8>| (0..3).all(|i| a[i].abs_diff(b[i]) <= 6);
+    // The one run of rows that are not `track`, when what is in it has one colour too.
+    let run = |img: &RgbaImage, x: u32, track: &image::Rgba<u8>| -> Option<(u32, u32)> {
+        let off = |y: &u32| !alike(img.get_pixel(x, *y), track);
+        let from = (0..end).find(off)?;
+        let to = (from..end).find(|y| !off(y)).unwrap_or(end);
+        let inside = img.get_pixel(x, (from + to) / 2);
+        let ends = (to - from) / 4; // rounded
+        let plain = (from + ends..to - ends).all(|y| alike(img.get_pixel(x, y), inside));
+        (to - from >= 16 && plain && (to..end).all(|y| !off(&y))).then_some((from, to))
+    };
+    let thumb = |x: u32| {
+        let track = *first.get_pixel(x, end - 1);
+        let (Some(a), Some(b)) = (run(first, x, &track), run(second, x, &track)) else { return false };
+        b.0 > a.0 && (b.1 == end || (b.1 - b.0).abs_diff(a.1 - a.0) <= 3)
+    };
+    let Some(gap) = (0..widest).find(|i| thumb(w - 1 - i)) else { return 0 };
+    let far = (gap..widest).take_while(|i| thumb(w - 1 - i)).last().unwrap_or(gap);
+    // The far gap, and the hairline a browser draws beside the track.
+    let wide = far + 1 + gap + 1;
+    if far + 1 - gap >= 3 && wide <= widest { wide } else { 0 }
+}
+
 /// Where stitched rows go: the PNG encoder in a capture, a plain buffer in tests.
 pub(super) trait RowSink {
+    /// The width every row will have. Called once, before the first.
+    fn begin(&mut self, width: u32);
     /// Whole RGBA rows of the output width, top to bottom.
     fn rows(&mut self, rgba: &[u8]) -> anyhow::Result<()>;
 }
 
 impl RowSink for super::png_stream::PngStream {
+    fn begin(&mut self, width: u32) {
+        *self = Self::new(width);
+    }
     fn rows(&mut self, rgba: &[u8]) -> anyhow::Result<()> {
         Ok(self.write_rows(rgba)?)
     }
@@ -264,18 +316,26 @@ const WARMUP: usize = 3;
 /// Geometry settled once the first frames are in.
 #[derive(Clone, Copy)]
 struct Layout {
+    /// `left` and `right` are the columns a match leaves out, the frame's edges included.
     sticky: Sticky,
     core_h: u32,
     probe: u32,
+    /// Rows at the bottom of a frame's core that are written from the next frame.
+    tail: u32,
+    /// Columns at the right that are a scroll bar, and not written.
+    bar: u32,
 }
 
 impl Layout {
     fn new(frames: &[&RgbaImage]) -> Self {
-        let h = frames[0].height();
-        let sticky = detect_sticky(frames);
+        let (w, h) = frames[0].dimensions();
+        let mut sticky = detect_sticky(frames);
+        let bar = if frames.len() > 1 { scroll_bar(frames[0], frames[1]) } else { 0 };
+        sticky.left = sticky.left.max(w / EDGE);
+        sticky.right = sticky.right.max(w / EDGE);
         let core_h = h - sticky.top - sticky.bottom;
         let probe = 48.min(core_h / 4).max(8).min(core_h.saturating_sub(1).max(1));
-        Self { sticky, core_h, probe }
+        Self { sticky, core_h, probe, tail: core_h / TAIL, bar }
     }
 }
 
@@ -360,7 +420,8 @@ impl<S: RowSink> Stitcher<S> {
         self.layout = Some(layout);
         let mut warmup = std::mem::take(&mut self.warmup).into_iter();
         let (first, _) = warmup.next().expect("start with ≥1 frame");
-        self.write(&first, 0, layout.sticky.top + layout.core_h)?;
+        self.sink.begin(first.width() - layout.bar);
+        self.write(&first, 0, layout.sticky.top + layout.core_h - layout.tail)?;
         self.written = Some(first);
         self.pending = warmup.next_back();
         for (frame, scroll) in warmup {
@@ -374,9 +435,15 @@ impl<S: RowSink> Stitcher<S> {
         let layout = self.layout.expect("joined after start");
         let prev = self.written.as_ref().expect("joined after the first frame");
         let overlap = overlap(prev, &next, layout, scroll_px, self.nominal_scroll_px, last);
-        if overlap < layout.core_h {
-            self.write(&next, layout.sticky.top + overlap, layout.core_h - overlap)?;
+        let Layout { sticky, core_h, tail, .. } = layout;
+        // The rows held back from `prev` come from `next`, as far up as it reaches.
+        let held = tail.min(overlap);
+        if held < tail {
+            let prev = self.written.take().expect("checked above");
+            self.write(&prev, sticky.top + core_h - tail, tail - held)?;
         }
+        let from = overlap - held;
+        self.write(&next, sticky.top + from, (core_h - tail).saturating_sub(from))?;
         self.written = Some(next);
         Ok(())
     }
@@ -384,7 +451,11 @@ impl<S: RowSink> Stitcher<S> {
     fn write(&mut self, img: &RgbaImage, from_row: u32, rows: u32) -> anyhow::Result<()> {
         let stride = img.width() as usize * 4;
         let from = from_row as usize * stride;
-        self.sink.rows(&img.as_raw()[from..from + rows as usize * stride])
+        let rows = &img.as_raw()[from..from + rows as usize * stride];
+        match self.layout.map_or(0, |l| l.bar) as usize * 4 {
+            0 => self.sink.rows(rows),
+            bar => rows.chunks_exact(stride).try_for_each(|row| self.sink.rows(&row[..stride - bar])),
+        }
     }
 
     /// Join the final frame and write the footer. Panics without a frame.
@@ -400,7 +471,8 @@ impl<S: RowSink> Stitcher<S> {
         let layout = self.layout.expect("started");
         let last = self.written.take().expect("a frame was written");
         let h = last.height();
-        self.write(&last, h - layout.sticky.bottom, layout.sticky.bottom)?;
+        let rest = layout.sticky.bottom + layout.tail;
+        self.write(&last, h - rest, rest)?;
         Ok(self.sink)
     }
 }
@@ -414,7 +486,7 @@ fn overlap(
     nominal_scroll_px: i64,
     last: bool,
 ) -> u32 {
-    let Layout { sticky, core_h, probe } = layout;
+    let Layout { sticky, core_h, probe, .. } = layout;
     let measured = scroll_px.filter(|d| *d > 0);
     let expected = (core_h as i64 - measured.unwrap_or(nominal_scroll_px)).clamp(probe as i64, core_h as i64 - 1);
     let lift = probe_lift(prev, layout, expected);
@@ -447,7 +519,7 @@ fn overlap(
 /// scroll is wrong. So the probe moves up, 8 rows at a time, to the lowest band that has
 /// something in it, by at most a quarter of the core and never past the expected overlap.
 fn probe_lift(prev: &RgbaImage, layout: Layout, expected: i64) -> u32 {
-    let Layout { sticky, core_h, probe } = layout;
+    let Layout { sticky, core_h, probe, .. } = layout;
     let max_lift = (core_h / 4).min((expected - probe as i64).max(0) as u32);
     (0..=max_lift)
         .step_by(8)
@@ -460,6 +532,7 @@ fn probe_lift(prev: &RgbaImage, layout: Layout, expected: i64) -> u32 {
 
 #[cfg(test)]
 impl RowSink for Vec<u8> {
+    fn begin(&mut self, _: u32) {}
     fn rows(&mut self, rgba: &[u8]) -> anyhow::Result<()> {
         self.extend_from_slice(rgba);
         Ok(())
@@ -553,6 +626,21 @@ mod tests {
         }
         let raw = s.finish().unwrap();
         same_rows(&RgbaImage::from_raw(16, (raw.len() / 64) as u32, raw).unwrap(), &page);
+    }
+
+    #[test]
+    fn a_sparse_page_is_not_joined_one_row_off() {
+        // Small labels of upright strokes on white: one row off changes a few dozen pixels.
+        let page = RgbaImage::from_fn(800, 3300, |x, y| {
+            let (band, row) = (y / 150, y % 150);
+            let ink = (20..34).contains(&row) && (60..90).contains(&x) && x * (band + 3) / 7 % 5 < 2;
+            Rgba(if ink { [0, 0, 0, 255] } else { [255; 4] })
+        });
+        // A partial last scroll of every size, so the probe falls everywhere on the label.
+        for last in (1000..1700).step_by(37) {
+            let frames: Vec<_> = [0, 960, last].iter().map(|&t| cut(&page, t, 1600)).collect();
+            same_rows(&stitch(frames, &[None, None], 960), &cut(&page, 0, last + 1600));
+        }
     }
 
     #[test]

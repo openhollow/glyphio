@@ -4,12 +4,14 @@
 //! A wheel event scrolls whatever is under the pointer. In the middle of a page that is often
 //! a code block, a map or a chat panel, and the page never moves. So a small scroll is tried at
 //! a few points until the page's own position (the accessibility measure) advances, then put
-//! back. Everything here needs that measure; without it the capture scrolls at the centre, as
-//! it always did.
+//! back. Where there is no measure, or it describes the window instead of the page (Chrome can
+//! do that), the pixels decide: whichever point moves the largest part of the window.
 
 use std::time::Duration;
 
-use super::{dispatch_scroll, LoopControl, ScrollDriver};
+use image::RgbaImage;
+
+use super::{dispatch_scroll, settled_frame, LoopControl, ScrollDriver};
 use crate::platform::{Progress, Rect};
 
 /// No point of the window scrolled the page.
@@ -21,6 +23,14 @@ const POINTS: [(f64, f64); 7] =
     [(0.5, 0.5), (0.5, 0.2), (0.5, 0.85), (0.2, 0.5), (0.8, 0.5), (0.04, 0.5), (0.96, 0.5)];
 /// The trial scroll, in wheel pixels: enough to be sure of, small enough to go unnoticed.
 const TRIAL: i32 = 40;
+/// Where to try when only pixels can tell: the margins first, since a panel further in may move
+/// under them later in the capture and nothing would show it. The middle is for pages with side
+/// bars that scroll on their own.
+const PIXEL_POINTS: [(f64, f64); 5] = [(0.96, 0.5), (0.04, 0.5), (0.5, 0.5), (0.5, 0.2), (0.5, 0.85)];
+/// This much of the window moving is the page, whatever other points would do.
+const MOST: f64 = 0.85;
+/// A later point has to move this many times more to be preferred.
+const CLEARLY_MORE: f64 = 1.1;
 /// Movement (points) that counts as the page having scrolled, past rounding.
 const MOVED: f64 = 1.0;
 /// Reading the measure after a scroll: browsers animate, and publish the result a little later.
@@ -30,12 +40,20 @@ const READS: usize = 6;
 const SEEK_STEPS: usize = 400;
 
 /// Point the wheel at something that scrolls the page. `Ok(false)` when nothing does.
-/// Does nothing when there is no measure, or no distance left to scroll.
 pub(super) fn find_scroller<D: ScrollDriver, C: LoopControl>(
     driver: &mut D,
     ctl: &mut C,
     rect: Rect,
 ) -> anyhow::Result<bool> {
+    let centre = (rect.0 + rect.2 / 2.0, rect.1 + rect.3 / 2.0);
+    driver.aim(centre);
+    let measure = driver.progress(rect);
+    // At the start and the end at once: a page that fits its window, or a measure that only
+    // knows the window. Pixels tell which.
+    if measure.is_none_or(|p| p.at_end() && p.offset <= MOVED) {
+        log::info!("scrolling capture: no use in the measured position ({measure:?}); going by pixels");
+        return find_by_pixels(driver, ctl, rect).map(|()| true);
+    }
     for (fx, fy) in POINTS {
         driver.aim((rect.0 + rect.2 * fx, rect.1 + rect.3 * fy));
         let Some(before) = driver.progress(rect) else { continue };
@@ -53,9 +71,61 @@ pub(super) fn find_scroller<D: ScrollDriver, C: LoopControl>(
         dispatch_scroll(driver, TRIAL)?;
         ctl.rest(READ_EVERY);
     }
-    // A platform with no measure anywhere is not a page without a scroller.
-    driver.aim((rect.0 + rect.2 / 2.0, rect.1 + rect.3 / 2.0));
-    Ok(driver.progress(rect).is_none())
+    driver.aim(centre);
+    Ok(false)
+}
+
+/// Aim at the point whose scrolling moves the largest part of the window; the centre when none
+/// moves anything.
+fn find_by_pixels<D: ScrollDriver, C: LoopControl>(driver: &mut D, ctl: &mut C, rect: Rect) -> anyhow::Result<()> {
+    let at = |(fx, fy): (f64, f64)| (rect.0 + rect.2 * fx, rect.1 + rect.3 * fy);
+    let mut best = ((0.5, 0.5), 0.0);
+    for (i, point) in PIXEL_POINTS.into_iter().enumerate() {
+        // Both margins and the middle are compared; the rest is for when none of them moved.
+        if i >= 3 && best.1 > 0.0 {
+            break;
+        }
+        driver.aim(at(point));
+        let Some((before, _)) = settled_frame(driver, ctl, rect)? else { break };
+        dispatch_scroll(driver, -TRIAL)?;
+        let after = settled_frame(driver, ctl, rect);
+        dispatch_scroll(driver, TRIAL)?; // put back, also when stopped here
+        let Some((after, _)) = after? else { break };
+        let share = moved_share(&before, &after);
+        if share > best.1 * CLEARLY_MORE {
+            best = (point, share);
+        }
+        if share >= MOST {
+            break;
+        }
+    }
+    let (point, share) = best;
+    log::info!("scrolling capture: scrolling at {point:?} of the region, which moves {:.0}% of it", share * 100.0);
+    driver.aim(at(point));
+    ctl.rest(READ_EVERY);
+    Ok(())
+}
+
+/// The share of the picture inside the smallest box around everything that changed.
+fn moved_share(a: &RgbaImage, b: &RgbaImage) -> f64 {
+    if a.dimensions() != b.dimensions() {
+        return 0.0;
+    }
+    let (w, h) = a.dimensions();
+    let (mut x0, mut x1, mut y0, mut y1) = (w, 0, h, 0);
+    for y in (0..h).step_by(4) {
+        for x in (0..w).step_by(4) {
+            let (p, q) = (a.get_pixel(x, y), b.get_pixel(x, y));
+            if (0..3).any(|i| p[i].abs_diff(q[i]) > 16) {
+                (x0, x1) = (x0.min(x), x1.max(x + 4));
+                (y0, y1) = (y0.min(y), y1.max(y + 4));
+            }
+        }
+    }
+    if x1 <= x0 {
+        return 0.0;
+    }
+    f64::from((x1.min(w) - x0) * (y1.min(h) - y0)) / f64::from(w * h)
 }
 
 /// Scroll to the top. Returns where the page was, to go back to afterwards; `None` when it was
@@ -241,14 +311,125 @@ mod tests {
         assert_eq!(out.shot.height, 600);
     }
 
+    /// What a browser window looks like at one pixel per point: bands with a label and a fixed
+    /// header, a scroll bar down the right, a panel in the middle that scrolls by itself, and
+    /// the window's rounded corners. The position it reports is the window's own, as Chrome's is.
+    struct Browser {
+        offset: i64,
+        panel_offset: i64,
+        panel: Option<(u32, u32, u32, u32)>,
+        pointer: (f64, f64),
+        reports_window: bool,
+    }
+
+    const WINDOW: Rect = (0.0, 0.0, 1200.0, 779.0);
+    const PAGE_H: i64 = 6060;
+    const BAR: u32 = 15;
+
+    impl Browser {
+        fn new(panel: Option<(u32, u32, u32, u32)>, reports_window: bool) -> Self {
+            Self { offset: 0, panel_offset: 0, panel, pointer: (600.0, 390.0), reports_window }
+        }
+
+        /// The page alone, as it should come out.
+        fn page(x: u32, y: i64, panel: Option<(u32, u32, u32, u32)>, panel_offset: i64) -> [u8; 3] {
+            if y < 60 {
+                return if (100..180).contains(&x) && (20..40).contains(&y) { [255; 3] } else { [20, 30, 60] };
+            }
+            if let Some((px, py, pw, ph)) = panel {
+                if x >= px && x < px + pw && y >= i64::from(py) && y < i64::from(py + ph) {
+                    let line = y - i64::from(py) + panel_offset;
+                    let ink = line % 20 < 10 && i64::from(x - px) < 40 + (line / 20 * 37) % 300;
+                    return if ink { [40, 40, 40] } else { [250, 250, 240] };
+                }
+            }
+            let (band, row) = ((y - 60) / 150, (y - 60) % 150);
+            // A small label of upright strokes, different in every band: moved by one row it
+            // changes only a few dozen pixels.
+            if (20..34).contains(&row) && (40..90).contains(&x) && i64::from(x) * (band + 3) / 7 % 5 < 2 {
+                return [0; 3];
+            }
+            [(band * 37 % 200) as u8 + 40, (band * 71 % 200) as u8 + 40, (band * 13 % 200) as u8 + 40]
+        }
+    }
+
+    impl ScrollDriver for Browser {
+        fn capture(&mut self, _: Rect) -> anyhow::Result<(RgbaImage, f64)> {
+            let (w, h) = (WINDOW.2 as u32, WINDOW.3 as u32);
+            let thumb = (i64::from(h) * i64::from(h) / PAGE_H, self.offset * i64::from(h) / PAGE_H);
+            Ok((RgbaImage::from_fn(w, h, |x, y| {
+                let (right, below) = (w - 1 - x.min(w - 1), h - 1 - y);
+                let side = x.min(right);
+                let corner = side < 12 && below < 12 && (12 - side).pow(2) + (12 - below).pow(2) > 144;
+                let c = if corner {
+                    [30, 30, 30]
+                } else if right < BAR {
+                    let on = i64::from(y) >= thumb.1 + 2 && i64::from(y) < thumb.1 + thumb.0 - 2;
+                    if right == BAR - 1 {
+                        [230; 3]
+                    } else if on && (3..11).contains(&right) {
+                        [190; 3]
+                    } else {
+                        [250; 3]
+                    }
+                } else if y < 60 {
+                    Self::page(x, i64::from(y), None, 0) // fixed
+                } else {
+                    Self::page(x, i64::from(y) + self.offset, self.panel, self.panel_offset)
+                };
+                image::Rgba([c[0], c[1], c[2], 255])
+            }), 1.0))
+        }
+        fn scroll(&mut self, delta: i32) -> anyhow::Result<()> {
+            let (x, y) = (self.pointer.0 as u32, self.pointer.1 as i64 + self.offset);
+            let by = -i64::from(delta);
+            match self.panel {
+                Some((px, py, pw, ph)) if x >= px && x < px + pw && y >= i64::from(py) && y < i64::from(py + ph) => {
+                    self.panel_offset = (self.panel_offset + by).clamp(0, 1200);
+                }
+                _ => self.offset = (self.offset + by).clamp(0, PAGE_H - WINDOW.3 as i64),
+            }
+            Ok(())
+        }
+        fn aim(&mut self, point: (f64, f64)) {
+            self.pointer = point;
+        }
+        fn progress(&mut self, _: Rect) -> Option<Progress> {
+            self.reports_window.then_some(Progress { offset: 0.0, extent: WINDOW.3, viewport: WINDOW.3 })
+        }
+    }
+
     #[test]
-    fn a_window_with_no_measure_is_captured_at_the_centre_as_before() {
+    fn without_a_measured_position_the_page_is_captured_whole_around_a_panel() {
+        let panel = Some((200, 150, 800, 500));
+        for (panel, reports_window) in [(None, true), (panel, false)] {
+            let mut browser = Browser::new(panel, reports_window);
+            let job = Job { find_scroller: true, from_top: true, ..Job::new(WINDOW) };
+            let out = capture_with_driver(job, &mut browser).unwrap();
+            let case = format!("panel {}, reports its window {reports_window}", panel.is_some());
+            assert_eq!(out.reason, StopReason::ReachedEnd, "{case}");
+            assert_eq!(browser.panel_offset, 0, "{case}");
+            assert_eq!((out.shot.width, out.shot.height), (1200 - BAR, PAGE_H as u32), "{case}");
+            let got = image::load_from_memory(out.shot.png.as_ref().unwrap()).unwrap().to_rgba8();
+            for (x, y, p) in got.enumerate_pixels() {
+                if y >= PAGE_H as u32 - 12 && x < 12 {
+                    continue; // the last frame's corner, which nothing shows the page behind
+                }
+                assert_eq!(p.0[..3], Browser::page(x, i64::from(y), panel, 0), "{case}: ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unmeasured_app_with_a_side_bar_on_each_side_scrolls_the_middle() {
         let mut site = Site::new(900);
         site.measured = false;
+        site.panels = vec![(0.0, 0.1, 0.0, 1.0), (0.9, 1.0, 0.0, 1.0)];
         let job = site.job();
         let out = capture_with_driver(job, &mut site).unwrap();
         assert_eq!(out.shot.height, 900);
         assert_eq!(site.pointer, (RECT.0 + RECT.2 / 2.0, RECT.1 + RECT.3 / 2.0));
+        assert_eq!(site.panel_offset, 0.0, "the side bars were put back");
     }
 
     #[test]
