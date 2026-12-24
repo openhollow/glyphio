@@ -118,9 +118,10 @@ impl AppPaths {
     pub fn bridge_socket(&self) -> PathBuf {
         self.engine_runtime().join("bridge.sock")
     }
-    /// Socket the browser extension's relay connects to. See `extension`.
+    /// Socket the browser extension's relay connects to. See `extension`. Kept with the engine's,
+    /// because it has to fit a socket address too.
     pub fn extension_socket(&self) -> PathBuf {
-        self.root.join("extension.sock")
+        self.engine_runtime().join("extension.sock")
     }
     pub fn engine_packages(&self) -> PathBuf {
         self.engine_config.join("packages")

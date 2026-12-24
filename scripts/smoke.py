@@ -5,8 +5,9 @@
 
 Uses a portable folder (its data sits beside the app), so no installed copy or profile is
 touched. Checks, in order: the app starts with its engine; a typed trigger expands in another
-app; a capture of the screen lands in History; and, on Windows, the engine does not outlive an
-app that is killed. It types on the real keyboard queue, so leave the machine alone meanwhile.
+app; a capture of the screen lands in History; and the engine does not outlive the app, even one
+that is killed (Windows) or told to end by a signal (Linux). It types on the real keyboard
+queue, so leave the machine alone meanwhile.
 """
 
 import json
@@ -173,6 +174,9 @@ def main():
         print(f"captured {width}x{height}, {size} bytes")
         if min(width, height) < 100 or size < 1000:
             raise SystemExit("FAILED: the capture is empty")
+        if not WINDOWS:
+            app.terminate()
+            until("the engine ends with an app told to end", lambda: app.poll() is not None and not engines(folder), 10)
     except BaseException:
         report(data)
         raise

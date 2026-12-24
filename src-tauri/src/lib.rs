@@ -215,6 +215,11 @@ pub fn run() {
             if let Err(e) = app.asset_protocol_scope().allow_directory(&root, true) {
                 log::warn!("could not allow the data folder for images: {e}");
             }
+            let ending = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                platform::told_to_end().await;
+                ending.exit(0); // the same way out as Quit
+            });
             let open_settings_on_start = startup::should_open_settings(std::env::args());
 
             // Start as a menu-bar agent; opening a window promotes us to a regular app and

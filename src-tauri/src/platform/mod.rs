@@ -422,6 +422,25 @@ pub fn is_reopen(event: &tauri::RunEvent) -> bool {
     }
 }
 
+/// Resolves when the system asks this process to end without going through the app: `kill`, or a
+/// Linux session closing. The default would end it on the spot and leave the engine typing.
+/// Windows has no such signal; there the engine is tied to the app (see `ProcessControl::adopt`).
+pub async fn told_to_end() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let (Ok(mut term), Ok(mut hup)) = (signal(SignalKind::terminate()), signal(SignalKind::hangup())) {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = hup.recv() => {}
+            }
+            return;
+        }
+        log::warn!("not told when the system ends this process");
+    }
+    std::future::pending().await
+}
+
 /// System-wide managed configuration deployed by IT/MDM (root-owned).
 pub fn managed_config_path() -> &'static str {
     #[cfg(target_os = "macos")]

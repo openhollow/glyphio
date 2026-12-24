@@ -98,10 +98,13 @@ fn folders_in(config: &Path, home: &Path) -> Vec<BrowserFolder> {
             manifests: config.join(folder).join("NativeMessagingHosts"),
         })
         .collect();
+    // Newer Firefox keeps new profiles under the config folder, but still looks for manifests in
+    // the old place.
+    let old = home.join(".mozilla/firefox");
     out.push(BrowserFolder {
         name: "Firefox",
         family: BrowserFamily::Firefox,
-        profile: home.join(".mozilla/firefox"),
+        profile: if old.is_dir() { old } else { config.join("mozilla/firefox") },
         manifests: home.join(".mozilla/native-messaging-hosts"),
     });
     out
@@ -111,6 +114,17 @@ fn folders_in(config: &Path, home: &Path) -> Vec<BrowserFolder> {
 mod tests {
     use super::*;
     use crate::platform::Installation;
+
+    #[test]
+    fn firefox_is_found_in_its_old_and_new_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".config");
+        let firefox = || folders_in(&config, home.path()).pop().unwrap();
+        assert_eq!(firefox().profile, config.join("mozilla/firefox"));
+        assert_eq!(firefox().manifests, home.path().join(".mozilla/native-messaging-hosts"));
+        std::fs::create_dir_all(home.path().join(".mozilla/firefox")).unwrap();
+        assert_eq!(firefox().profile, home.path().join(".mozilla/firefox"));
+    }
 
     #[test]
     fn a_temp_dir_is_writable_and_not_read_only() {
