@@ -59,10 +59,10 @@ impl CaptureMode {
     }
 }
 
-impl TryFrom<&str> for CaptureMode {
-    type Error = String;
+impl std::str::FromStr for CaptureMode {
+    type Err = String;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "visible" => Ok(Self::Visible),
             "snip" => Ok(Self::Snip),
@@ -727,9 +727,9 @@ mod tests {
 
     #[test]
     fn capture_mode_is_validated_once_at_the_string_boundary() {
-        assert_eq!(CaptureMode::try_from("frontWindow"), Ok(CaptureMode::FrontWindow));
+        assert_eq!("frontWindow".parse(), Ok(CaptureMode::FrontWindow));
         assert_eq!(
-            CaptureMode::try_from("front-window"),
+            "front-window".parse::<CaptureMode>(),
             Err("unknown capture mode: front-window".into())
         );
     }
