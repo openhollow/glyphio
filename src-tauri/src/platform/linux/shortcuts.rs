@@ -67,7 +67,8 @@ async fn run(
 ) {
     // Plasma 5 has the portal but never assigns anything: it only opens System Settings, at every
     // launch, on a page that doesn't list the app.
-    if std::env::var("KDE_SESSION_VERSION").is_ok_and(|v| v == "5") {
+    let plasma = std::env::var("KDE_SESSION_VERSION").ok();
+    if plasma.as_deref() == Some("5") {
         return answered(Err(NO_PORTAL.into()));
     }
     super::portal::introduce().await;
@@ -96,7 +97,12 @@ async fn run(
         .collect();
     let bind = async {
         let request = portal.bind_shortcuts(&session, &list, None).await?;
-        request.response().map(|r| r.shortcuts().iter().map(|s| s.id().to_string()).collect::<Vec<_>>())
+        // Plasma also lists the shortcuts the person declined, with no keys. Other desktops may
+        // leave the keys out of ones that do work.
+        request.response().map(|r| {
+            let assigned = r.shortcuts().iter().filter(|s| plasma.is_none() || !s.trigger_description().is_empty());
+            assigned.map(|s| s.id().to_string()).collect::<Vec<_>>()
+        })
     };
     let result = tokio::select! {
         r = tokio::time::timeout(ANSWER_LIMIT, bind) => match r {

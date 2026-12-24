@@ -1,0 +1,138 @@
+name: Wayland check
+on:
+  push:
+    branches: [claude/project-thread-25ecez]
+    paths: [.github/workflows/wayland.yml]
+permissions:
+  contents: read
+jobs:
+  typing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Devices
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q linux-modules-extra-$(uname -r) sway seatd foot wl-clipboard python3-evdev python3-tk grim libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 xwayland zenity || true
+          for m in uinput vgem vkms; do sudo modprobe $m && echo "loaded $m"; done
+          ls -la /dev/uinput /dev/dri /dev/input || true
+          id
+      - name: Glyphio
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download v1.3.0 -R ${{ github.repository }} -p '*portable.tar.gz'
+          tar xzf *portable.tar.gz && ls Glyphio
+          mkdir -p "$HOME/.config"
+      - name: Type a trigger
+        run: |
+          cat > kb.py <<'P'
+          import evdev, time, sys, os
+          from evdev import ecodes as e
+          k = [c for c in range(1, 120)]
+          ui = evdev.UInput({e.EV_KEY: k}, name="Test keyboard")
+          print("keyboard", ui.device.path, flush=True)
+          M = {" ": e.KEY_SPACE, "\n": e.KEY_ENTER}
+          def tap(c):
+              shift = c == ":"
+              code = e.KEY_SEMICOLON if c == ":" else M.get(c) or getattr(e, "KEY_" + c.upper())
+              if shift: ui.write(e.EV_KEY, e.KEY_LEFTSHIFT, 1); ui.syn()
+              ui.write(e.EV_KEY, code, 1); ui.syn(); time.sleep(.02)
+              ui.write(e.EV_KEY, code, 0); ui.syn()
+              if shift: ui.write(e.EV_KEY, e.KEY_LEFTSHIFT, 0); ui.syn()
+              time.sleep(.06)
+          os.path.exists("/tmp/kb") or os.mkfifo("/tmp/kb"); os.chmod("/tmp/kb", 0o666)
+          while True:
+              for line in open("/tmp/kb"):
+                  for c in line.rstrip("\n"): tap("\n" if c == "~" else c)
+          P
+          sudo setsid /usr/bin/python3 kb.py > kb.log 2>&1 &
+          sleep 2; cat kb.log
+          sudo usermod -aG input,video $USER
+          sudo setsid seatd -g video > seatd.log 2>&1 &
+          sleep 1
+          cat > sway.conf <<'P'
+          output * resolution 1280x800
+          exec foot -o main.font=monospace:size=12 sh -c 'cat > /tmp/typed'
+          P
+          cat > run.sh <<'P'
+          export XDG_RUNTIME_DIR=/tmp/xrd; mkdir -p -m 700 $XDG_RUNTIME_DIR
+          export LIBSEAT_BACKEND=seatd WLR_BACKENDS=headless,libinput WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway
+          id
+          sway -c sway.conf > sway.log 2>&1 &
+          sleep 5
+          export WAYLAND_DISPLAY=$(basename $(ls -d /tmp/xrd/wayland-? | head -1)) DISPLAY=:0
+          echo "hi there~" > /tmp/kb; sleep 2; echo "typed: $(cat /tmp/typed)"
+          cd Glyphio; echo '{"onboardingCompleted":true}' > "Glyphio Data/settings.json"
+          ./glyphio --at-login > /tmp/g1.log 2>&1 & sleep 15; kill %2; sleep 3
+          python3 - <<'Q'
+          import sqlite3
+          c = sqlite3.connect("Glyphio Data/snippets.db")
+          for i, (t, r) in enumerate([(":gsmoke", "Glyphio typed this"), (":glong", "A longer text " * 12 + "end")]):
+              c.execute("INSERT INTO snippets (id, trigger, replacement, updated_at) VALUES (?,?,?,?)", (f"00000000-0000-4000-8000-00000000000{i+1}", t, r, "2026-01-01T00:00:00Z"))
+          c.commit()
+          Q
+          ./glyphio --at-login > /tmp/g2.log 2>&1 & sleep 20
+          pgrep -af glyphio
+          echo ":gsmoke~" > /tmp/kb; sleep 4
+          echo ":glong~" > /tmp/kb; sleep 5
+          grim /tmp/shot.png
+          echo "=== typed"; cat /tmp/typed
+          for f in "Glyphio Data"/logs/*.log; do echo "=== $f"; tail -60 "$f"; done
+          P
+          sudo -u $USER -g input bash run.sh || sg input -c "bash run.sh"
+          echo === sway; tail -20 sway.log; cat kb.log
+      - name: The same with the uinput rule
+        if: always()
+        run: |
+          pkill glyphio; pkill sway; sleep 2; : > /tmp/typed
+          echo 'KERNEL=="uinput", GROUP="input", MODE="0660"' | sudo tee /etc/udev/rules.d/70-uinput.rules
+          sudo udevadm control --reload; sudo udevadm trigger /dev/uinput; sleep 1; ls -la /dev/uinput
+          mv Glyphio first; tar xzf *portable.tar.gz
+          sudo -u $USER -g input bash run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: wl, path: /tmp/shot.png }
+  plasma:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Graphics
+        run: |
+          sudo apt-get update -q; sudo apt-get install -y -q linux-modules-extra-$(uname -r)
+          sudo modprobe vgem && ls -la /dev/dri
+          sudo chmod 666 /dev/dri/*
+      - name: Plasma 6
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir w && cd w && gh release download v1.3.0 -R ${{ github.repository }} -p '*.deb'
+          cat > in.sh <<'P'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -q >/dev/null
+          apt-get install -y -q --no-install-recommends kwin-wayland xdg-desktop-portal-kde xdg-desktop-portal qt6-wayland libgl1-mesa-dri libegl-mesa0 libgbm1 dbus-x11 xwayland python3 zenity file ca-certificates kdialog qml6-module-qt5compat-graphicaleffects qml6-module-org-kde-kquickcontrols /w/*.deb >/w/apt.log 2>&1 || tail -20 /w/apt.log
+          useradd -m u; chmod 777 /w
+          setcap -r /usr/bin/kwin_wayland 2>/dev/null
+          su u -s /bin/bash -c "dbus-run-session -- bash /w/sess.sh"
+          P
+          cat > sess.sh <<'P'
+          export XDG_RUNTIME_DIR=/tmp/xr XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 LIBGL_ALWAYS_SOFTWARE=1 QT_FORCE_STDERR_LOGGING=1
+          mkdir -m 700 $XDG_RUNTIME_DIR; cd ~
+          KWIN_COMPOSE=O2 kwin_wayland --virtual --width 1280 --height 800 --xwayland --socket wayland-k > /w/kwin.log 2>&1 &
+          sleep 8; export WAYLAND_DISPLAY=wayland-k QT_QPA_PLATFORM=wayland DISPLAY=:0
+          ls /tmp/.X11-unix
+          zenity --info --text "A window on Plasma" &
+          /usr/lib/x86_64-linux-gnu/libexec/xdg-desktop-portal-kde > /w/pk.log 2>&1 &
+          sleep 3; /usr/libexec/xdg-desktop-portal -v > /w/xdp.log 2>&1 & sleep 3
+          busctl --user introspect org.kde.KWin /org/kde/KWin/ScreenShot2 | head -5
+          for a in "" Glyphio; do gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot "$a" "['yes']"; done
+          mkdir -p ~/.local/share
+          glyphio --at-login > /w/g.log 2>&1 & sleep 10
+          glyphio --capture visible --silent; sleep 6
+          find ~ -name '*.png' | xargs -r file
+          i=0; find ~ -name '*.png' | while read f; do i=$((i+1)); cp "$f" /w/p$i.png; done
+          tail -30 ~/.local/state/Glyphio/glyphio.log
+          P
+          docker run --rm --privileged -v /dev:/dev -v $PWD:/w ubuntu:26.04 bash /w/in.sh
+          for l in kwin pk xdp g; do echo "=== $l"; tail -25 $l.log; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: plasma, path: w/*.png }
