@@ -79,7 +79,8 @@ sudo usermod -aG input $USER
 echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/70-glyphio-uinput.rules
 ```
 
-Then restart the computer. Until this is done, Glyphio's settings say what is missing.
+Then restart the computer. Until this is done, Glyphio's settings say what is missing. Snippets
+don't expand in terminals on Wayland.
 
 ### Commands
 

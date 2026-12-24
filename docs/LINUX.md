@@ -45,6 +45,10 @@ writes nothing and gets what the desktop offers without a name.
 
 Checked on 2026-12-24 in test sessions without a graphics card.
 
+Expanding snippets was checked with a virtual keyboard under sway, and is checked again for every
+package (`scripts/smoke-wayland.sh`). It does not work in terminals: the text is pasted with
+Ctrl+V, which terminals ignore, and Wayland doesn't say that a terminal is in front.
+
 ## Portable copy (done)
 
 A copy is **portable** when a folder named `Glyphio Data` sits next to it: beside
