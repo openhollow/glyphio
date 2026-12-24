@@ -67,8 +67,9 @@ device except content a user *deliberately* shares with a team, over a channel t
   can deliver pictures and ask for a capture of the front window; it cannot read snippets,
   clipboard history or past captures. Parts are size-limited and decoded with memory limits. By
   default it can see a page only when the user invokes it there; access to all sites, which the
-  app's own shortcut needs for full pages, is a separate switch the browser asks about. Page title
-  and address are kept only when a banner line needs them.
+  app's own shortcut needs for full pages, is a separate switch the browser asks about. The page's
+  address is kept only when a banner line needs it. What users are told:
+  [extension privacy policy](EXTENSION-PRIVACY.md).
 - The espanso fork stays near-upstream so upstream security fixes rebase quickly.
 - **Login launch is the system's native login item (`SMAppService`), not a script or a
   user-written launchd plist.** Upgrades remove the previous Glyphio-owned LaunchAgent only after
