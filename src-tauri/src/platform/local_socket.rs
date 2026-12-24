@@ -1,6 +1,7 @@
-//! The engine bridge's local socket: a Unix domain socket, or a named pipe on Windows. Either
-//! way only the current user can connect.
+//! Local sockets between the app and its helpers (the engine, the browser extension's relay): a
+//! Unix domain socket, or a named pipe on Windows. Either way only the current user can connect.
 
+use std::io::{Read, Write};
 use std::path::Path;
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -148,6 +149,35 @@ mod pipe {
                 }
             });
         }
+    }
+}
+
+/// The two directions of a blocking connection.
+pub type Ends = (Box<dyn Read + Send>, Box<dyn Write + Send>);
+
+/// Connect to a [`LocalListener`] from another process, without an async runtime.
+pub fn connect(path: &Path) -> anyhow::Result<Ends> {
+    #[cfg(unix)]
+    {
+        let stream = std::os::unix::net::UnixStream::connect(path)?;
+        Ok((Box::new(stream.try_clone()?), Box::new(stream)))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err(super::unsupported::unsupported("Connecting a browser"))
+    }
+}
+
+/// The process that started this one, where the platform can say.
+pub fn parent_pid() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        Some(std::os::unix::process::parent_id())
+    }
+    #[cfg(not(unix))]
+    {
+        None
     }
 }
 
