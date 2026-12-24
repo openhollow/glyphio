@@ -32,13 +32,13 @@ jobs:
           mkdir -m 700 $XDG_RUNTIME_DIR; cd ~
           n=0
           for try in "X=1" "KWIN_COMPOSE=O2" "KWIN_COMPOSE=O2 LIBGL_ALWAYS_SOFTWARE=1" "KWIN_COMPOSE=O2ES GALLIUM_DRIVER=llvmpipe"; do
-            n=$((n+1)); env $try kwin_wayland --virtual --width 1280 --height 800 --xwayland --socket wayland-k$n > /w/kwin$n.log 2>&1 & sleep 12
+            n=$((n+1)); env -u XDG_CURRENT_DESKTOP -u KDE_FULL_SESSION -u KDE_SESSION_VERSION $try kwin_wayland --virtual --width 1280 --height 800 --xwayland --socket wayland-k$n > /w/kwin$n.log 2>&1 & sleep 12
             echo "== $try: $(ls $XDG_RUNTIME_DIR | tr '\n' ' ')"; tail -4 /w/kwin$n.log
             S=$(busctl --user introspect org.kde.KWin /org/kde/KWin/ScreenShot2 2>&1 | grep -c Capture); echo "screenshots: $S"
             [ "$S" -gt 0 ] && break
             kill %$n 2>/dev/null; sleep 2
           done
-          [ "$S" -gt 0 ] || { gdb -batch -ex run -ex bt --args env KWIN_COMPOSE=O2 kwin_wayland --virtual --socket wayland-g 2>&1 | grep '^#' | head -20; exit; }
+          [ "$S" -gt 0 ] || { gdb -batch -ex run -ex bt --args env -u XDG_CURRENT_DESKTOP -u KDE_FULL_SESSION KWIN_COMPOSE=O2 kwin_wayland --virtual --socket wayland-g 2>&1 | grep '^#' | head -20; exit; }
           sleep 2; export WAYLAND_DISPLAY=wayland-k$n QT_QPA_PLATFORM=wayland DISPLAY=:0
           ls /tmp/.X11-unix $XDG_RUNTIME_DIR; id; ls -la /dev/dri
           zenity --info --text "A window on Plasma" &

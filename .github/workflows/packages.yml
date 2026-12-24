@@ -19,6 +19,8 @@ on:
       - scripts/release-windows.sh
       - scripts/build-engine.sh
       - scripts/smoke.py
+      - scripts/smoke-wayland.sh
+      - packaging/linux/**
       - src-tauri/tauri.linux.conf.json
       - src-tauri/tauri.windows.conf.json
       - src-tauri/windows/**
@@ -70,6 +72,21 @@ jobs:
         with:
           name: linux-packages
           path: dist/
+
+  wayland:
+    name: Linux on Wayland
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: dist
+      - name: The package expands triggers typed in a Wayland app
+        run: |
+          sudo apt-get update
+          bash scripts/smoke-wayland.sh dist/*.deb
 
   windows:
     name: Windows packages
