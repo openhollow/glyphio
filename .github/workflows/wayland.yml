@@ -13,7 +13,7 @@ jobs:
       - name: Devices
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q linux-modules-extra-$(uname -r) sway seatd foot wl-clipboard python3-evdev python3-tk grim libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 xwayland zenity || true
+          sudo apt-get install -y -q sway seatd foot wl-clipboard python3-evdev python3-tk grim libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 xwayland zenity
           for m in uinput vgem vkms; do sudo modprobe $m && echo "loaded $m"; done
           ls -la /dev/uinput /dev/dri /dev/input || true
           id
@@ -98,8 +98,8 @@ jobs:
     steps:
       - name: Graphics
         run: |
-          sudo apt-get update -q; sudo apt-get install -y -q linux-modules-extra-$(uname -r)
-          sudo modprobe vgem && ls -la /dev/dri
+          sudo apt-get update -q; find /lib/modules/$(uname -r) -name "vgem*" -o -name "vkms*" -o -name "udmabuf*"; apt-cache search linux-modules | grep 7.0.0 | head
+          sudo modprobe vgem || sudo modprobe vkms; ls -la /dev/dri
           sudo chmod 666 /dev/dri/*
       - name: Plasma 6
         env: { GH_TOKEN: "${{ github.token }}" }
