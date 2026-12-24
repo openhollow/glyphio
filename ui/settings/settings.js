@@ -1562,12 +1562,6 @@ function updatesSection() {
         status.textContent = `Version ${result.version} is available. This copy can't replace itself, so download the new one:`;
         action.append(el('code', { className: 'update-command', textContent: result.url }));
         break;
-      case 'managedElsewhere':
-        // Homebrew owns this install; self-updating would leave brew's records wrong.
-        status.innerHTML = `Version ${escapeHtml(result.version)} is available. This copy was ` +
-          `installed with Homebrew, so update it the same way:`;
-        action.append(el('code', { className: 'update-command', textContent: result.command }));
-        break;
       default:
         status.textContent = 'Could not check for updates right now.';
     }

@@ -12,12 +12,11 @@
 //! Apple's signature answers a different question — whether *Gatekeeper* will open the app at
 //! all. See `scripts/release.sh`.
 //!
-//! # Installs we must not touch
+//! # Homebrew
 //!
-//! A Homebrew cask is owned by Homebrew: it tracks the installed version, and an app that
-//! replaces itself underneath leaves `brew` convinced it has an older build than it does, so
-//! the next `brew upgrade` happily reinstalls the version the user already moved past. When we
-//! detect that kind of install we tell the user the command to run instead of self-updating.
+//! A copy installed with Homebrew updates itself like any other. The cask says so
+//! (`auto_updates true`), so `brew upgrade` compares the installed app's own version and never
+//! puts an older one back.
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::UpdaterExt;
@@ -25,39 +24,12 @@ use tauri_plugin_updater::UpdaterExt;
 /// Where every release is published.
 const DOWNLOADS: &str = "https://github.com/glyphiohq/glyphio/releases/latest";
 
-/// How the running copy of Glyphio got here, which decides who is allowed to replace it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Install {
-    /// A DMG drag-install (or a build run from source) — ours to update.
-    SelfManaged,
-    /// Installed by Homebrew, which owns the version it thinks is present.
-    Homebrew,
-}
-
-impl Install {
-    /// Homebrew stages a cask under its Caskroom and links the result into `/Applications`, so
-    /// the bundle is either inside the Caskroom or a symlink pointing into it.
-    pub fn detect(app: &AppHandle) -> Self {
-        let Ok(exe) = app.path().resource_dir().or_else(|_| std::env::current_exe()) else {
-            return Install::SelfManaged;
-        };
-        let real = std::fs::canonicalize(&exe).unwrap_or(exe);
-        if real.components().any(|c| c.as_os_str() == "Caskroom") {
-            Install::Homebrew
-        } else {
-            Install::SelfManaged
-        }
-    }
-}
-
 /// What a check found, for the settings pane to render.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase", tag = "state")]
 pub enum Status {
     UpToDate { version: String },
     Available { version: String, notes: String, date: String },
-    /// A newer version exists but Homebrew owns this install — hand over the command.
-    ManagedElsewhere { version: String, command: String },
     /// A newer version exists, but this copy can't replace itself: a system package or an
     /// unpacked folder.
     Download { version: String, url: String },
@@ -73,12 +45,7 @@ pub async fn check(app: &AppHandle) -> Status {
     };
     match updater.check().await {
         Ok(Some(update)) => {
-            if Install::detect(app) == Install::Homebrew {
-                Status::ManagedElsewhere {
-                    version: update.version.clone(),
-                    command: "brew upgrade --cask glyphio".into(),
-                }
-            } else if !crate::platform::current().install.self_updates() {
+            if !crate::platform::current().install.self_updates() {
                 Status::Download { version: update.version.clone(), url: DOWNLOADS.into() }
             } else {
                 Status::Available {
@@ -103,9 +70,6 @@ pub async fn check(app: &AppHandle) -> Status {
 /// The bytes are verified against the bundled public key before anything is written; a payload
 /// that fails that check is an error, not a slower install.
 pub async fn install(app: &AppHandle) -> anyhow::Result<()> {
-    if Install::detect(app) == Install::Homebrew {
-        anyhow::bail!("this copy is managed by Homebrew — run `brew upgrade --cask glyphio`");
-    }
     if !crate::platform::current().install.self_updates() {
         anyhow::bail!("this copy can't replace itself; download the new version from {DOWNLOADS}");
     }
@@ -157,9 +121,6 @@ pub fn check_in_background(app: &AppHandle) {
                 use tauri::Emitter;
                 log::info!("update available: {version}");
                 let _ = app.emit("update-available", version);
-            }
-            Status::ManagedElsewhere { version, .. } => {
-                log::info!("update available: {version} (Homebrew-managed install)");
             }
             Status::Download { version, .. } => log::info!("update available: {version} (to download)"),
             Status::UpToDate { version } => log::info!("up to date ({version})"),

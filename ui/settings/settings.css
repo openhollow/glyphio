@@ -883,7 +883,7 @@
 
 /* --- Updates (About tab) --- */
 .update-action { margin-top: 10px; }
-/* Homebrew-managed installs get a command to copy, not a button that would desync brew. */
+/* Copies that can't replace themselves get an address to copy instead of a button. */
 .update-command {
   display: inline-block; padding: 6px 10px;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);

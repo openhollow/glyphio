@@ -32,6 +32,19 @@ Control-click → Open shortcut no longer overrides Gatekeeper for unsigned apps
 You do this once. Updates installed through Glyphio's own updater are verified against the
 project's signing key and don't repeat it.
 
+## macOS: Homebrew
+
+```bash
+brew install --cask openhollow/tap/glyphio
+```
+
+This installs the same DMG, so steps 4 and 5 above still apply. Glyphio goes on updating itself.
+`brew uninstall --cask glyphio` keeps your snippets and captures; adding `--zap` removes them.
+
+The cask lives in [openhollow/homebrew-tap](https://github.com/openhollow/homebrew-tap), which
+looks for a new release every day. After publishing one, run its **Update** workflow to have it
+there at once.
+
 ## Windows
 
 1. Download `Glyphio_<version>_x64-setup.exe` from
