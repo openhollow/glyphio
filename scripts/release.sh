@@ -221,7 +221,7 @@ if [[ -n "$UPDATER_TGZ" && -n "$UPDATER_SIG" ]]; then
     const manifest = { version, notes: `Glyphio ${version}`, pub_date: new Date().toISOString(), platforms };
     fs.writeFileSync("dist/latest.json", JSON.stringify(manifest, null, 2) + "\n");
   ' "$VERSION" "$TARGET_KEYS" "$UPDATER_SIG" \
-    "https://github.com/glyphiohq/glyphio/releases/download/v${VERSION}/Glyphio_${VERSION}_${ARCH}.app.tar.gz"
+    "https://github.com/openhollow/glyphio/releases/download/v${VERSION}/Glyphio_${VERSION}_${ARCH}.app.tar.gz"
   log "updater manifest: dist/latest.json ($TARGET_KEYS)"
 else
   fail "no updater artifact was produced — check bundle.createUpdaterArtifacts in tauri.conf.json"

@@ -21,7 +21,7 @@ anything). On a host with Docker and a DNS name pointing at it, three commands g
 server with automatic HTTPS:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/glyphiohq/glyphio/main/server/deploy/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/openhollow/glyphio/main/server/deploy/compose.yaml
 echo "DOMAIN=sync.example.com" > .env
 docker compose up -d
 ```

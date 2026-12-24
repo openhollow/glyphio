@@ -41,7 +41,7 @@ Platforms: macOS 14+ on Apple Silicon and Intel. Windows and Linux builds are ne
 ## Install
 
 Download `Glyphio_<version>_universal.dmg` from
-[Releases](https://github.com/glyphiohq/glyphio/releases) and drag it to Applications.
+[Releases](https://github.com/openhollow/glyphio/releases) and drag it to Applications.
 
 Glyphio isn't notarized yet — a Developer ID costs $99/year and this is a donation-funded
 project — so the first launch needs one trip through System Settings → Privacy & Security →

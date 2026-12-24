@@ -1,6 +1,6 @@
 # Publishes the sync server image for amd64 and arm64 to GitHub Container Registry.
 #
-#   main      → ghcr.io/glyphiohq/glyphio-server:main  (and :sha-<short>)
+#   main      → ghcr.io/openhollow/glyphio-server:main  (and :sha-<short>)
 #   tag vX.Y.Z → :X.Y.Z, :X.Y and :latest
 #
 # Each push carries SLSA build provenance, and the image is labelled with the sync protocol
@@ -89,3 +89,14 @@ jobs:
           done
           docker logs smoke
           exit 1
+
+      # server/deploy/compose.yaml pulls the image without signing in, so a private package
+      # breaks every new install while this workflow stays green. Visibility can only be changed
+      # by hand, in the package's settings on GitHub.
+      - name: Check that anyone can pull the image
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:${IMAGE#ghcr.io/}:pull")
+          if [ "$code" != 200 ]; then
+            echo "::warning::$IMAGE is private, so self-hosting installs fail. Make the package public in its GitHub settings."
+          fi

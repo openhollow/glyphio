@@ -23,7 +23,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::UpdaterExt;
 
 /// Where every release is published.
-const DOWNLOADS: &str = "https://github.com/glyphiohq/glyphio/releases/latest";
+const DOWNLOADS: &str = "https://github.com/openhollow/glyphio/releases/latest";
 
 /// How the running copy of Glyphio got here, which decides who is allowed to replace it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
