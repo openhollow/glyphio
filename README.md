@@ -48,8 +48,11 @@ project — so the first launch needs one trip through System Settings → Priva
 **Open Anyway**. You do that once. Full details, including checksum verification, are in
 **[docs/INSTALL.md](docs/INSTALL.md)**.
 
-A Homebrew cask is written and kept in step with each release (`packaging/homebrew/`), but the
-tap isn't published yet, so there is no `brew install` line to copy today.
+Or with Homebrew, which needs the same Open Anyway step:
+
+```sh
+brew install --cask openhollow/tap/glyphio
+```
 
 First run prompts for two macOS permissions (Accessibility for expansion, Screen Recording
 for capture) — the in-app banners walk you through both.
@@ -100,7 +103,7 @@ ui/               webview frontend (snippet manager, capture editor, history)
 extension/        browser extension for Chromium and Firefox (page captures)
 server/           reference sync backend (Apache-2.0; axum, SQLite/DynamoDB)
 infra/            Terraform for the AWS reference deployment (Apache-2.0)
-packaging/        Homebrew cask (source of truth for the tap)
+packaging/        the certificate every Mac release must be signed with
 docs/             maintained architecture, roadmap, security, install, and protocol docs
 SETUP.md          operator / self-hosting guide
 ```

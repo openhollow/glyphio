@@ -611,7 +611,7 @@ pub async fn scroll_capture_run(
     // failure from here reports itself.
     let selected = (|| -> Result<crate::platform::Rect, String> {
         // One overlay per display: the one that was dragged on is the one calling.
-        let pos = window.outer_position().map_err(err)?;
+        let pos = window.inner_position().map_err(err)?;
         let (px, py) = (f64::from(pos.x), f64::from(pos.y));
         let scale = window.scale_factor().map_err(err)?;
         // The page measures in window units; so do global points, unless they are pixels.
@@ -847,6 +847,12 @@ pub fn diagnostics(app: AppHandle) -> serde_json::Value {
 #[tauri::command]
 pub fn engine_exhausted(state: State<AppState>) -> bool {
     state.supervisor.exhausted()
+}
+
+/// Why the engine can't run on this system, when the person can fix it.
+#[tauri::command]
+pub fn engine_blocked() -> Option<crate::platform::EngineBlocked> {
+    crate::platform::current().process.engine_blocked()
 }
 
 /// Open System Settings at Privacy & Security › Accessibility.

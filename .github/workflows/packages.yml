@@ -19,6 +19,8 @@ on:
       - scripts/release-windows.sh
       - scripts/build-engine.sh
       - scripts/smoke.py
+      - scripts/smoke-wayland.sh
+      - packaging/linux/**
       - src-tauri/tauri.linux.conf.json
       - src-tauri/tauri.windows.conf.json
       - src-tauri/windows/**
@@ -71,6 +73,21 @@ jobs:
           name: linux-packages
           path: dist/
 
+  wayland:
+    name: Linux on Wayland
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: dist
+      - name: The package expands triggers typed in a Wayland app
+        run: |
+          sudo apt-get update
+          bash scripts/smoke-wayland.sh dist/*.deb
+
   windows:
     name: Windows packages
     runs-on: windows-latest
@@ -117,6 +134,53 @@ jobs:
         with:
           name: windows-packages
           path: dist/
+
+  # Not needed for a release: it depends on a driver from elsewhere.
+  displays:
+    name: Windows with two displays
+    needs: windows
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-packages
+          path: dist
+      - name: Add a virtual display
+        shell: pwsh
+        run: |
+          mkdir vdd, nefcon | Out-Null
+          gh release download 26.12.3 -R VirtualDrivers/Virtual-Display-Driver -p '*x64.Driver.Only.zip' -D vdd
+          gh release download v1.21.1 -R nefarius/nefcon -p '*.zip' -D nefcon
+          Get-ChildItem vdd, nefcon -Filter *.zip | ForEach-Object { Expand-Archive $_ -DestinationPath ($_.FullName -replace '\.zip$','') -Force }
+          $inf = Get-ChildItem vdd -Recurse -Filter *.inf | Where-Object FullName -NotMatch 'ARM|audio' | Select-Object -First 1
+          if (!$inf) { throw 'no driver' }
+          $con = Get-ChildItem nefcon -Recurse -Filter nefconc.exe | Where-Object FullName -Match 'x64' | Select-Object -First 1
+          $sig = Get-AuthenticodeSignature (Get-ChildItem $inf.Directory -Filter *.cat | Select-Object -First 1).FullName
+          if ($sig.Status -ne 'Valid') { throw "the driver's signature is $($sig.Status)" }
+          $sig.SignerCertificate | Export-Certificate -FilePath signer.cer | Out-Null
+          Import-Certificate signer.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+          mkdir C:\VirtualDisplayDriver -Force | Out-Null
+          Get-ChildItem vdd -Recurse -Filter vdd_settings.xml | Select-Object -First 1 | Copy-Item -Destination C:\VirtualDisplayDriver
+          $id = (Select-String -Path $inf.FullName -Pattern 'Root\\\w+' | Select-Object -First 1).Matches[0].Value
+          & $con.FullName --create-device-node --class-name Display --class-guid 4d36e968-e325-11ce-bfc1-08002be10318 --hardware-id $id
+          & $con.FullName --install-driver --inf-path $inf.FullName
+          Start-Sleep 8
+          DisplaySwitch.exe /extend
+          Start-Sleep 5
+      - name: Captures on both displays
+        shell: bash
+        run: |
+          7z x -bso0 -osmoke dist/*_portable.zip
+          pip install -q pillow
+          python -u scripts/smoke-displays.py smoke/Glyphio
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: displays
+          path: displays-*.png
 
   # One job for both, because they edit the same latest.json.
   attach:

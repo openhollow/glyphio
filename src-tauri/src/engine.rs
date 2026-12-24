@@ -92,6 +92,13 @@ impl Supervisor {
             .env("GLYPHIO_IPC_SOCKET", crate::platform::local_socket::address(&paths.bridge_socket()));
 
         self.stopping.store(false, Ordering::SeqCst);
+        if let Some(blocked) = crate::platform::current().process.engine_blocked() {
+            log::warn!("[engine] not started: {}", blocked.reason);
+            self.exhausted.store(true, Ordering::SeqCst);
+            let _ = app.emit("engine-status", true);
+            update_tray_tooltip(app, None, true);
+            return Ok(());
+        }
         let (mut rx, child) = cmd.spawn()?;
         let app_ev = app.clone();
         let ax_ok = self.accessibility_ok.clone();
