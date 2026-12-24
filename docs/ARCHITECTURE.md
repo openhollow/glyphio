@@ -3,7 +3,8 @@
 ## Purpose and boundaries
 
 Glyphio is a local-first desktop application that combines text expansion, screenshot capture,
-and clipboard history. macOS is the supported production platform. Team sync is optional and
+and clipboard history. macOS is the supported production platform; the [Windows](WINDOWS.md) and
+[Linux](LINUX.md) apps are newer and less tested. Team sync is optional and
 only shares snippet groups deliberately assigned to a team; personal snippets, captures, and
 clipboard history remain local.
 
@@ -147,8 +148,8 @@ implementation in `platform/macos/` (the former `capture/backend.rs`, `capture/a
 login item, the window-shell calls from `windows.rs`, and process control). `platform::current()`
 builds the implementation once; `platform::fake` (tests) is a minimal in-memory one. Pure cores
 (capture lifecycle, stitching, delivery rules, the engine reaper and respawn budget, the login-item
-decisions) do not reference OS crates. Moved without behaviour change; the macOS verification
-matrix is the check.
+decisions) do not reference OS crates. `platform/windows/` and
+`platform/linux/` implement the same traits; see [Windows](WINDOWS.md) and [Linux](LINUX.md).
 
 ### Permission model
 
@@ -207,8 +208,8 @@ version `autostart::migrate_legacy` removes the AppleScript login item named "Gl
 and any LaunchAgent plist whose first program argument is `…/Contents/MacOS/glyphio` inside a
 bundle with identifier `io.glyphio.app`, wherever it lives. `scripts/verify-edr-surface.sh` asserts
 no scripted backend is selected and that `osascript` appears in only one other place,
-`platform/macos/page_script.rs`, which scrolls a browser page during a capture the user started. There is no login-item
-backend off macOS yet (see `docs/WINDOWS.md`).
+`platform/macos/page_script.rs`, which scrolls a browser page during a capture the user started. Windows
+uses a value under the user's `Run` key and Linux an XDG autostart entry.
 
 ### Clearing clipboard history from the palette
 

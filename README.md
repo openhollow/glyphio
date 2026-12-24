@@ -35,7 +35,8 @@ optional, **bring-your-own-backend** sync shares chosen snippet groups with your
   **Personal snippets and all screenshots never leave the device** — redaction exists to
   keep sensitive pixels off shared surfaces, and sync respects that by design.
 
-Platforms: macOS 14+ on Apple Silicon and Intel; Windows is on the roadmap.
+Platforms: macOS 14+ on Apple Silicon and Intel. Windows and Linux builds are new and less tested
+([Windows](docs/WINDOWS.md), [Linux](docs/LINUX.md)).
 
 ## Install
 
