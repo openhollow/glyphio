@@ -18,16 +18,17 @@ pub fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Make directory `path` reachable by its owner only.
-pub fn restrict_dir_to_owner(path: &Path) -> std::io::Result<()> {
+/// Make the folder `dir` usable by its owner only (mode 0700 on Unix). Fails on a folder another
+/// account owns.
+pub fn restrict_dir_to_owner(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _ = dir;
         Ok(())
     }
 }
