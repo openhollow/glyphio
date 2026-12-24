@@ -200,10 +200,11 @@ retried silently. A login launch is recognised from the launch Apple event
 (`keyAELaunchedAsLogInItem`, read in `startup::note_launch_event`), and for one more release also
 from `--hidden` / `--launch-at-login`, so it shows no Settings window. On first launch of this
 version `autostart::migrate_legacy` removes the AppleScript login item named "Glyphio" (the only
-remaining `osascript` call, best-effort, and skipped on a fresh install so a new user is never asked for Automation; if Automation is denied Settings says to remove it by hand)
+`osascript` call at launch, best-effort, and skipped on a fresh install so a new user is never asked for Automation; if Automation is denied Settings says to remove it by hand)
 and any LaunchAgent plist whose first program argument is `…/Contents/MacOS/glyphio` inside a
 bundle with identifier `io.glyphio.app`, wherever it lives. `scripts/verify-edr-surface.sh` asserts
-no scripted backend is selected and `osascript` appears nowhere else. There is no login-item
+no scripted backend is selected and that `osascript` appears in only one other place,
+`platform/macos/page_script.rs`, which scrolls a browser page during a capture the user started. There is no login-item
 backend off macOS yet (see `docs/WINDOWS.md`).
 
 ### Clearing clipboard history from the palette
@@ -254,6 +255,38 @@ on it. While the region picker is open the tray menu and Settings therefore stay
 run one at a time; a second capture is already refused by the lifecycle, and the single scrolling
 capture flag is unchanged. A panicking request is logged and the worker carries on; the capture
 deadline below clears its indicator.
+
+### Browser pages
+
+A browser capture should hold the page and none of the browser. Two methods do this, each where it
+is the more accurate:
+
+- **The visible page** is measured from outside (`platform/macos/inspect.rs`) and photographed like
+  any other region. No extension is needed. A page's own accessibility frame is not enough: once
+  scrolled it runs on under the tabs, address bar and bookmarks. So the frame is clipped to the
+  scroll view around it, then the window's toolbars and any toolbar strip floating over it are
+  taken off the top. With `browserPageOnly` on (the default), Frontmost Window and Full Window
+  captures of a browser are cut to the page too; when the page can't be found they keep the whole
+  window and the menu bar says so.
+- **The whole scrolling page** is best taken from inside, because the page knows exactly where it
+  is. Scrolling Page asks the extension of the browser in front if one is connected, then tries
+  Apple Events (`page_script.rs`), then works from pixels. The first two share one page helper,
+  `extension/page-helper.js`, start at the top of the page and put everything back afterwards.
+
+The extension (`extension/`, one folder for Chromium and Firefox) also has its own snip, visible
+area, full page and full window. It talks to the app by native messaging:
+
+```text
+extension  ⇄  relay (Glyphio's own executable, started by the browser)  ⇄  extension.sock  ⇄  app
+```
+
+`src-tauri/src/extension/` holds the relay, the message format and the app's side. Pictures arrive
+as PNG parts and are streamed into one file, so page length does not decide memory use; from there
+they follow the same delivery as every other capture. The relay starts the app only when the user
+takes a capture, so an app that was quit stays quit. A page browsers keep extensions out of, or a
+private window the extension cannot see, is declined before it begins and the app's own capture
+goes ahead. Browsers learn about the app from one small file each, written only by **Connect
+browsers** in Settings and removed by **Disconnect**.
 
 ### Scroll progress oracle
 

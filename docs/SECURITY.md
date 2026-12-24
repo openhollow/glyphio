@@ -62,6 +62,13 @@ device except content a user *deliberately* shares with a team, over a channel t
 - The engine↔app bridge (popup/form snippet kinds) is a user-only (`0600`) unix socket in
   the app data dir; it resolves only snippets that exist, are live, and are enabled, so it
   cannot be used to surface content the store doesn't currently expose.
+- The browser extension reaches the app through a user-only (`0600`) unix socket, never a network
+  port. Browsers let only the extension IDs in Glyphio's manifest start the relay. The extension
+  can deliver pictures and ask for a capture of the front window; it cannot read snippets,
+  clipboard history or past captures. Parts are size-limited and decoded with memory limits. By
+  default it can see a page only when the user invokes it there; access to all sites, which the
+  app's own shortcut needs for full pages, is a separate switch the browser asks about. Page title
+  and address are kept only when a banner line needs them.
 - The espanso fork stays near-upstream so upstream security fixes rebase quickly.
 - **Login launch is the system's native login item (`SMAppService`), not a script or a
   user-written launchd plist.** Upgrades remove the previous Glyphio-owned LaunchAgent only after

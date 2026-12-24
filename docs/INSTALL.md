@@ -57,6 +57,21 @@ Glyphio asks for two macOS permissions, each with an in-app explanation:
 Screen Recording only takes effect on the **next** launch — macOS caches the answer for the
 life of the process. Glyphio offers to relaunch itself when you grant it.
 
+## Browser extension (optional)
+
+Page captures work without it. The extension makes full-page captures exact, works in Firefox, and
+adds snip, visible area, full page and full window to the browser's toolbar.
+
+1. In Glyphio, open **Settings › Capture › Browser extension** and press **Connect browsers**, then
+   **Show extension folder**.
+2. Chrome, Edge, Brave, Vivaldi, Arc, Opera: open `chrome://extensions`, turn on **Developer
+   mode**, and drop the `extension` folder on the page.
+3. Firefox (128 or later): open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
+   Add-on** and pick `manifest.json` in that folder. Firefox removes it when it quits; keeping it
+   needs a copy signed by Mozilla, which Glyphio does not publish yet.
+4. To let Glyphio's own Scrolling Page shortcut use it, tick **Let Glyphio's own shortcuts capture
+   full pages here** in the extension's popup.
+
 ## Updates
 
 Glyphio checks GitHub on launch for a newer release and tells you in **Settings → About**. It

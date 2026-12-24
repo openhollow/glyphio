@@ -96,6 +96,7 @@ Settings → About if you'd rather check yourself.
 espanso/          vendored espanso fork (GPL-3.0, thin — see NOTICES.md)
 src-tauri/        Tauri app + crates: snippet-store, sync-client, sync-proto
 ui/               webview frontend (snippet manager, capture editor, history)
+extension/        browser extension for Chromium and Firefox (page captures)
 server/           reference sync backend (Apache-2.0; axum, SQLite/DynamoDB)
 infra/            Terraform for the AWS reference deployment (Apache-2.0)
 packaging/        Homebrew cask (source of truth for the tap)
