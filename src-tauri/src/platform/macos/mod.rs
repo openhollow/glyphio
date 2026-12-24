@@ -20,6 +20,7 @@ const KEY_AE_PROP_DATA: u32 = u32::from_be_bytes(*b"prdt");
 mod autostart;
 mod capture;
 mod dates;
+mod page_script;
 mod inspect;
 mod input;
 mod install;
@@ -110,6 +111,9 @@ impl PageInspector for Macos {
     }
     fn release(&self) {
         inspect::restore_web_accessibility()
+    }
+    fn page_script(&self, pid: i32, app_name: &str) -> Option<Box<dyn crate::platform::PageScript>> {
+        page_script::attach(pid, app_name)
     }
 }
 

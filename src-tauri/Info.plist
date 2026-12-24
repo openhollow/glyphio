@@ -16,5 +16,10 @@
 <dict>
   <key>LSUIElement</key>
   <true/>
+  <!-- Shown in macOS's "Glyphio wants to control Safari/Chrome" prompt. Scrolling capture of a
+       browser page asks the page where it is scrolled to and hides elements pinned over it;
+       without this key the prompt never appears and the request is simply refused. -->
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Glyphio scrolls the page you are capturing from inside the browser, so long pages stitch cleanly. Nothing is read or sent anywhere.</string>
 </dict>
 </plist>

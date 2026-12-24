@@ -6,10 +6,11 @@
 //! those capabilities refuse with a reason instead of returning something wrong. The session is
 //! read once, at startup.
 //!
-//! Still on [`Unsupported`]: page inspection (no accessibility bridge yet) and the app shell
-//! (there is no Dock to show or hide).
+//! Still on [`Unsupported`]: page inspection (no accessibility bridge yet), locale dates (the banner
+//! uses its fixed pattern), and the app shell (there is no Dock to show or hide).
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::anyhow;
 use image::RgbaImage;
@@ -64,12 +65,16 @@ pub fn platform() -> Platform {
         windows: Box::new(screen),
         inspector: Box::new(Unsupported),
         input: Box::new(screen),
-        pasteboard: Box::new(Clipboard(x11::ClipboardWatch::new())),
+        pasteboard: Box::new(Clipboard { watch: x11::ClipboardWatch::new(), writer: Mutex::new(None) }),
         permissions: Box::new(screen),
         autostart: Box::new(Linux),
         process: Box::new(process::Os),
         shell: Box::new(Unsupported),
         install: Box::new(install::Os),
+        dates: Box::new(Unsupported),
+        // The X11 hotkey backend grabs whichever key types the letter, so the US names the app
+        // falls back to are already what the user presses.
+        keyboard: Box::new(Unsupported),
     }
 }
 
@@ -197,6 +202,10 @@ impl WindowQuery for Screen {
         self.x11_only("Finding the front window")?;
         x11::front_window()
     }
+    /// Nothing portable says so; watchers simply keep running.
+    fn session_locked(&self) -> bool {
+        false
+    }
     fn frontmost_app(&self) -> Option<(i32, String)> {
         (self.session == Session::X11).then(x11::front_app).flatten()
     }
@@ -271,14 +280,31 @@ impl Permissions for Screen {
     }
 }
 
-struct Clipboard(x11::ClipboardWatch);
+/// An X11 or Wayland clipboard serves its contents from the process that set them, so the
+/// writer stays alive for as long as the app does.
+struct Clipboard {
+    watch: x11::ClipboardWatch,
+    writer: Mutex<Option<arboard::Clipboard>>,
+}
 
 impl Pasteboard for Clipboard {
     fn change_counter(&self) -> i64 {
-        self.0.counter()
+        self.watch.counter()
     }
     fn is_concealed(&self) -> bool {
-        self.0.is_concealed()
+        self.watch.is_concealed()
+    }
+    fn write_png(&self, png: &[u8]) -> anyhow::Result<()> {
+        let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)?.into_rgba8();
+        let (width, height) = (img.width() as usize, img.height() as usize);
+        let mut writer = self.writer.lock().unwrap();
+        if writer.is_none() {
+            *writer = Some(arboard::Clipboard::new().map_err(|e| anyhow!("the clipboard is not available: {e}"))?);
+        }
+        let image = arboard::ImageData { width, height, bytes: img.into_raw().into() };
+        writer.as_mut().expect("just set").set_image(image).map_err(|e| {
+            anyhow!("could not write to the clipboard: {e}")
+        })
     }
 }
 

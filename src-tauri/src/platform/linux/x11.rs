@@ -483,5 +483,16 @@ mod tests {
         assert_eq!(watch.counter(), before + 1);
         // An owner that never answers TARGETS is not concealed, and doesn't hang the check.
         assert!(!watch.is_concealed());
+
+        // Our own image write takes the clipboard over and reads back pixel for pixel.
+        let ours = image::RgbaImage::from_fn(6, 4, |x, y| image::Rgba([x as u8 * 40, y as u8 * 60, 7, 255]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        ours.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let before = watch.counter();
+        let pasteboard = crate::platform::linux::platform().pasteboard;
+        pasteboard.write_png(png.get_ref()).unwrap();
+        assert!(watch.counter() > before, "the write counts as a change");
+        let back = arboard::Clipboard::new().unwrap().get_image().unwrap();
+        assert_eq!((back.width, back.height, &back.bytes[..]), (6, 4, &ours.as_raw()[..]));
     }
 }

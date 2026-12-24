@@ -1824,6 +1824,7 @@ version = "1.2.4"
 dependencies = [
  "ab_glyph",
  "anyhow",
+ "arboard",
  "ashpd",
  "base64 0.22.1",
  "chrono",
